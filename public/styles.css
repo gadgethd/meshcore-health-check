@@ -3133,6 +3133,7 @@ body[data-layout="guided"]::after { display: none; }
 [data-layout="guided"] .health-pocket { border-radius: 12px; background: var(--panel-soft); padding: 20px; }
 [data-layout="guided"] .health-pocket__stats { grid-template-columns: 1fr; }
 [data-layout="guided"] .health-pocket__head h2 { font-size: 1.5rem; }
+[data-layout="guided"] .marquee-layout > .score-selection-note { grid-column: 1 / -1; margin: 0; max-width: 105ch; }
 [data-layout="guided"] .session-details { margin-top: 24px; padding-top: 8px; border-top: 1px solid var(--line-strong); }
 [data-layout="guided"] summary { min-height: 44px; padding: 12px 0; cursor: pointer; font-weight: 600; }
 [data-layout="guided"] .dashboard-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "map" "ledger"; gap: 24px; }
@@ -3149,6 +3150,48 @@ body[data-layout="guided"]::after { display: none; }
 .skip-link:focus { top: 8px; }
 [data-layout="guided"] [data-enter] { animation: check-enter .25s ease-out both; }
 @keyframes check-enter { from { opacity: .5; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+@media (min-width: 68rem) {
+  [data-layout="guided"] .noc-shell {
+    width: calc(100% - clamp(40px, 4vw, 80px));
+    gap: 16px;
+    padding-top: 24px;
+  }
+  .check-header { row-gap: 8px; }
+  .check-header .check-description { grid-column: 1; }
+  .check-header .transport-status { grid-column: 2; justify-self: end; text-align: right; max-width: 32ch; }
+  .check-steps li { padding-block: 8px; }
+  [data-layout="guided"] .command-panel { padding: 20px; }
+  [data-layout="guided"] .marquee-layout { grid-template-columns: minmax(0, 1fr) minmax(280px, 29%); gap: 12px 20px; }
+  [data-layout="guided"] .session-sequence { gap: 8px; }
+  [data-layout="guided"] .session-code-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+    margin-top: 0;
+  }
+  [data-layout="guided"] .session-code-block { max-width: 100%; }
+  [data-layout="guided"] .session-code { margin: 0; padding: 10px 14px; font-size: 1.9rem; }
+  [data-layout="guided"] .session-code-actions:has(.code-length-control:not([hidden])) { flex-basis: 100%; }
+  [data-layout="guided"] .code-length-control { max-width: 28rem; }
+  [data-layout="guided"] .session-instructions,
+  [data-layout="guided"] .check-guidance { margin: 0; }
+  [data-layout="guided"] .health-pocket { padding: 14px 16px; }
+  [data-layout="guided"] .health-pocket__content { gap: 12px; margin-top: 6px; }
+  [data-layout="guided"] .health-pocket .score-ring { width: 80px; height: 80px; }
+  [data-layout="guided"] .session-details { margin-top: 12px; padding-top: 0; }
+  body[data-layout="guided"] .dashboard-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(21rem, 29%);
+    grid-template-areas: "map ledger";
+    align-items: start;
+    gap: 16px;
+  }
+  body[data-layout="guided"] .observer-selection-head { margin-top: 8px; }
+  [data-layout="guided"] .spotlight-panel .observer-map { min-height: clamp(400px, 54vh, 640px); margin-top: 8px; }
+  [data-layout="guided"] .ledger-panel :is(.receipts, .history-list) {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  }
+}
 @media (max-width: 760px) {
   [data-layout="guided"] .noc-shell { width: calc(100% - 32px); padding-top: 24px; gap: 20px; }
   .check-header { grid-template-columns: minmax(0, 1fr); }
