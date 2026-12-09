@@ -1,3 +1,4 @@
+import { appPath } from './app-path.js';
 // Initialize the ESM-only renderer before the classic Leaflet bridge executes.
 // Its adjacent module worker stays same-origin without blob: or unsafe-eval.
 
@@ -11,9 +12,9 @@ function supported() {
 }
 
 try {
-  const maplibregl = await import('/vendor/maplibre/maplibre-gl.mjs');
+  const maplibregl = await import(appPath('/vendor/maplibre/maplibre-gl.mjs'));
   window.maplibregl = { ...maplibregl, supported };
-  await import('/vendor/maplibre-leaflet/leaflet-maplibre-gl.js');
+  await import(appPath('/vendor/maplibre-leaflet/leaflet-maplibre-gl.js'));
 } catch {
   // Optional vector assets must not block the dashboard or OSM fallback.
   window.maplibregl = null;

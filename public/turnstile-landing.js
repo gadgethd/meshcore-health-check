@@ -1,3 +1,4 @@
+import { appPath } from './app-path.js';
 const statusEl = document.querySelector('#landing-status');
 const containerEl = document.querySelector('#turnstile-container');
 const titleEl = document.querySelector('#landing-title');
@@ -10,7 +11,7 @@ function setStatus(message, type = '') {
 }
 
 async function fetchBootstrap() {
-  const response = await fetch('/api/bootstrap', {
+  const response = await fetch(appPath('/api/bootstrap'), {
     credentials: 'same-origin',
   });
   return response.json();
@@ -18,7 +19,7 @@ async function fetchBootstrap() {
 
 async function verifyTurnstile(token) {
   setStatus('Verifying challenge…');
-  const response = await fetch('/api/verify-turnstile', {
+  const response = await fetch(appPath('/api/verify-turnstile'), {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
@@ -71,11 +72,11 @@ async function init() {
         `Complete the Turnstile challenge to open ${site.title || 'Mesh Health Check'} and generate test codes for ${bootstrap.testChannel?.name ? `#${bootstrap.testChannel.name}` : 'the configured channel'}.`;
     }
     if (!bootstrap.turnstile?.enabled) {
-      window.location.replace('/app');
+      window.location.replace(appPath('/app'));
       return;
     }
     if (bootstrap.turnstile.verified) {
-      window.location.replace('/app');
+      window.location.replace(appPath('/app'));
       return;
     }
 
@@ -91,7 +92,7 @@ async function init() {
           await verifyTurnstile(token);
           setStatus('Verification successful. Redirecting…', 'success');
           window.setTimeout(() => {
-            window.location.replace('/app');
+            window.location.replace(appPath('/app'));
           }, 400);
         } catch (error) {
           setStatus(`Verification failed: ${error.message}`, 'error');

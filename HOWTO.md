@@ -771,3 +771,10 @@ a dependency publisher from issuing another release afterward.
 The app uses `@michaelhart/meshcore-decoder` for runtime MeshCore packet
 decoding. A small postinstall compatibility patch keeps the published CommonJS
 build loading cleanly across module formats.
+
+### Mount the existing Health Check inside UK Mesh
+
+Set `EMBEDDED_BASE_PATH=/tools/health-check` when the website embeds the Health
+Check dashboard. Forward that path and its subpaths unchanged to Health Check,
+including the WebSocket upgrade at `/tools/health-check/ws`. Forward the public
+host and protocol so origin checks work. Keep the service port private.

@@ -1077,7 +1077,7 @@ for (const failure of ['unsupported WebGL', 'bridge factory', 'renderer construc
           : 'L.maplibreGL = function () { window.__failureInjected = true; throw new Error("injected bridge failure"); };';
         const source = await response.text();
         const body = failure === 'renderer construction'
-          ? source.replace("await import('/vendor/maplibre-leaflet/leaflet-maplibre-gl.js');", `${injection}\nawait import('/vendor/maplibre-leaflet/leaflet-maplibre-gl.js');`)
+          ? source.replace('window.maplibregl = { ...maplibregl, supported };', match => `${match}\n${injection}`)
           : `${source}\n${injection}`;
         await route.fulfill({ response, body });
       });

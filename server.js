@@ -463,6 +463,11 @@ const RATE_LIMIT_BUCKET_MAX = Math.max(
   Math.round(Math.min(envNumber('RATE_LIMIT_BUCKET_MAX', 10000), envNumber('MAX_RATE_LIMIT_BUCKETS', Number.POSITIVE_INFINITY))),
 );
 const WEBSOCKET_PATH = normalizeWebSocketPath(envValue('WEBSOCKET_PATH', '/'));
+const EMBEDDED_BASE_PATH = envValue('EMBEDDED_BASE_PATH', '');
+if (EMBEDDED_BASE_PATH && !/^\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(EMBEDDED_BASE_PATH)) {
+  throw new Error('EMBEDDED_BASE_PATH must be a lowercase path without a trailing slash');
+}
+const embeddedSocketPath = EMBEDDED_BASE_PATH ? `${EMBEDDED_BASE_PATH}/ws` : undefined;
 const WEBSOCKET_ALLOWED_ORIGINS = dedupe(
   [
     ...envList('WEBSOCKET_ALLOWED_ORIGINS'),
@@ -846,6 +851,7 @@ const pinnedObserverNameKeys = new Set(
 const appHtmlTemplate = fs.readFileSync(path.join(APP_DIR, 'public/index.html'), 'utf8');
 const landingHtmlTemplate = fs.readFileSync(path.join(APP_DIR, 'public/landing.html'), 'utf8');
 const shareHtmlTemplate = fs.readFileSync(path.join(APP_DIR, 'public/share.html'), 'utf8');
+const privacyHtmlTemplate = fs.readFileSync(path.join(APP_DIR, 'public/privacy.html'), 'utf8');
 const observerState = new Map();
 const observerActivityHistory = parseObserverActivityJson(OBSERVER_ACTIVITY_FILE_PATH);
 const sessions = new Map();
@@ -1548,7 +1554,7 @@ function escapeHtml(value) {
 }
 
 function requestOrigin(request) {
-  if (SITE_URL) {
+  if (SITE_URL && !request.baseUrl) {
     return SITE_URL;
   }
   const protocol = request.protocol || (request.secure ? 'https' : 'http');
@@ -1573,10 +1579,11 @@ function renderHtmlTemplate(template, request, pageTitleSuffix = '') {
   const description = embedDescription();
   const origin = requestOrigin(request);
   const url = `${origin}${request.originalUrl || request.url || '/'}`;
-  const imageUrl = `${origin}/logo.png`;
+  const imageUrl = `${origin}${request.baseUrl}/logo.png`;
   const htmlTitle = pageTitleSuffix ? `${title} ${pageTitleSuffix}` : title;
 
   return template
+    .replace(/\b(href|src)="\/(?!\/)/g, `$1="${request.baseUrl}/`)
     .replaceAll('__APP_HTML_TITLE__', escapeHtml(htmlTitle))
     .replaceAll('__APP_META_TITLE__', escapeHtml(title))
     .replaceAll('__APP_META_DESCRIPTION__', escapeHtml(description))
@@ -1706,6 +1713,7 @@ function setTurnstileCookie(request, response, authToken) {
       TURNSTILE_COOKIE_NAME,
       authToken,
       TURNSTILE_TOKEN_TTL_SECONDS,
+      { cookiePath: `${request.baseUrl}/` },
     ),
   );
 }
@@ -1713,7 +1721,7 @@ function setTurnstileCookie(request, response, authToken) {
 function clearTurnstileCookie(request, response) {
   appendSetCookieHeader(
     response,
-    buildCookieHeader(request, TURNSTILE_COOKIE_NAME, '', 0),
+    buildCookieHeader(request, TURNSTILE_COOKIE_NAME, '', 0, { cookiePath: `${request.baseUrl}/` }),
   );
 }
 
@@ -1828,7 +1836,7 @@ function ensureWebSocketAuthToken(
       WEBSOCKET_TOKEN_COOKIE_NAME,
       token,
       WEBSOCKET_TOKEN_TTL_SECONDS,
-      { cookiePath: WEBSOCKET_PATH, sameSite: 'Strict' },
+      { cookiePath: request.baseUrl ? embeddedSocketPath : WEBSOCKET_PATH, sameSite: 'Strict' },
     ),
   );
   return true;
@@ -2236,12 +2244,12 @@ function buildRegionHierarchy(directory) {
   return out;
 }
 
-function sharePathForSession(session) {
-  return `/share/${encodeURIComponent(session.id)}`;
+function sharePathForSession(session, request) {
+  return `${request?.baseUrl ?? ''}/share/${encodeURIComponent(session.id)}`;
 }
 
 function shareUrlForSession(session, request = null) {
-  const sharePath = sharePathForSession(session);
+  const sharePath = sharePathForSession(session, request);
   if (!request) {
     return sharePath;
   }
@@ -2523,7 +2531,7 @@ function serializeSession(session, request = null) {
     healthPercent: percent,
     healthLabel: healthLabel(percent),
     expectedObserverSource: session.expectedObserverSource,
-    sharePath: sharePathForSession(session),
+    sharePath: sharePathForSession(session, request),
     shareUrl: shareUrlForSession(session, request),
     expectedObservers: expected.map((key) => {
       const observer = observerState.get(key);
@@ -2631,6 +2639,7 @@ function snapshotPayload() {
 function serializeBootstrap(request) {
   return {
     ...snapshotPayload(),
+    websocket: { path: request.baseUrl ? embeddedSocketPath : WEBSOCKET_PATH },
     turnstile: {
       enabled: TURNSTILE_ENABLED,
       siteKey: TURNSTILE_ENABLED ? TURNSTILE_SITE_KEY : '',
@@ -3227,7 +3236,7 @@ app.set('trust proxy', TRUST_PROXY);
 app.use(express.json());
 app.use((request, response, next) => {
   response.setHeader('X-Content-Type-Options', 'nosniff');
-  response.setHeader('X-Frame-Options', 'DENY');
+  response.setHeader('X-Frame-Options', request.baseUrl ? 'SAMEORIGIN' : 'DENY');
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('Permissions-Policy', `camera=(), geolocation=(${BROWSER_LOCATION_ENABLED ? 'self' : ''}), microphone=()`);
   if (request.path.startsWith('/api/') || request.path.startsWith('/share/')) {
@@ -3240,7 +3249,7 @@ app.use((request, response, next) => {
       "base-uri 'self'",
       "connect-src 'self' ws: wss: https://tiles.openfreemap.org",
       "form-action 'self'",
-      "frame-ancestors 'none'",
+      request.baseUrl ? "frame-ancestors 'self'" : "frame-ancestors 'none'",
       "frame-src https://challenges.cloudflare.com",
       "img-src 'self' data: blob: https://tiles.openfreemap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
       "object-src 'none'",
@@ -3258,7 +3267,7 @@ app.use((request, response, next) => {
   next();
 });
 app.get('/privacy', (request, response) => {
-  response.sendFile(path.join(APP_DIR, 'public/privacy.html'));
+  response.type('html').send(renderHtmlTemplate(privacyHtmlTemplate, request));
 });
 
 app.get('/manifest.webmanifest', (request, response) => {
@@ -3266,21 +3275,21 @@ app.get('/manifest.webmanifest', (request, response) => {
     name: PWA_APP_NAME,
     short_name: PWA_APP_NAME,
     description: APP_DESCRIPTION,
-    start_url: '/',
-    scope: '/',
+    start_url: `${request.baseUrl}/`,
+    scope: `${request.baseUrl}/`,
     display: 'standalone',
     display_override: ['standalone', 'minimal-ui'],
     background_color: '#07111d',
     theme_color: '#07111d',
     icons: [
       {
-        src: '/logo.png',
+        src: `${request.baseUrl}/logo.png`,
         sizes: '192x192',
         type: 'image/png',
         purpose: 'any',
       },
       {
-        src: '/logo.png',
+        src: `${request.baseUrl}/logo.png`,
         sizes: '512x512',
         type: 'image/png',
         purpose: 'any maskable',
@@ -3451,12 +3460,12 @@ app.get('/', (request, response) => {
     sendLanding(request, response);
     return;
   }
-  response.redirect('/app');
+  response.redirect(`${request.baseUrl}/app`);
 });
 
 app.get('/app', (request, response) => {
   if (TURNSTILE_ENABLED && !hasPreviewAccess(request)) {
-    response.redirect('/');
+    response.redirect(`${request.baseUrl}/`);
     return;
   }
   sendApp(request, response);
@@ -3480,16 +3489,20 @@ app.get(/.*/, (request, response) => {
     return;
   }
   if (TURNSTILE_ENABLED && !hasPreviewAccess(request)) {
-    response.redirect('/');
+    response.redirect(`${request.baseUrl}/`);
     return;
   }
   sendApp(request, response);
 });
 
-const server = http.createServer(app);
+const handler = EMBEDDED_BASE_PATH
+  ? express().disable('x-powered-by').use(EMBEDDED_BASE_PATH, app).use(app)
+  : app;
+const server = http.createServer(handler);
 const websocketHub = createWebSocketHub({
   server,
   path: WEBSOCKET_PATH,
+  embeddedPath: embeddedSocketPath,
   allowedOrigins: WEBSOCKET_ALLOWED_ORIGINS,
   trustProxy: TRUST_PROXY,
   hasAccess: hasWebSocketAccess,

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Mount the guided dashboard and shared results on the UKMesh origin under an optional path.
 - Apply the shared UKMesh theme to setup, live checks and saved results.
 - Generate a test code on an explicit action and resume saved checks on reopen.
 - Retain the previous service worker assets for the DEV rollback.

@@ -50,6 +50,7 @@ configuration, channel matching, observer selection and scoring are unaffected.
 | `APP_HEADLINE` | `Check your mesh reach.` | Hero headline on the dashboard. |
 | `APP_DESCRIPTION` | Generated coverage description | Site description and social metadata. |
 | `SITE_URL` | blank | Public site URL used for generated absolute share links, social metadata, and the identifying User-Agent/Referer on server-side OpenStreetMap tile requests. Set this to the public HTTPS origin behind a reverse proxy. No map API key is required. |
+| `EMBEDDED_BASE_PATH` | blank | Additional website mount, such as `/tools/health-check`. Proxy that prefix unchanged, including WebSocket upgrades at its `/ws` endpoint. The mount allows same-origin framing and scopes its cookies to its own paths. |
 | `CORESCOPE_URL` | blank | Optional CoreScope root URL. When set, matched message hashes link to `#/packets/<hash>`. |
 | `CARTO_BASEMAP_KEY` | blank | Optional public browser key selecting CARTO Dark Matter raster tiles in dark mode. Blank uses keyless OpenFreeMap Dark via MapLibre. Light mode always uses OpenStreetMap raster tiles. |
 | `EXTERNAL_LINK_URL` | blank | Optional HTTP(S) hero/control-center external link URL. Other URL schemes are rejected. |
