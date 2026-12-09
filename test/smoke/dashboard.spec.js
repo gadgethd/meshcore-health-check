@@ -223,7 +223,7 @@ for (const enabled of [true, false]) {
 
 test('score explains default observer selection and nearby alternatives', async ({ page }) => {
   await openCheck(page);
-  const note = page.locator('.health-pocket .score-selection-note');
+  const note = page.locator('.score-selection-note');
   await expect(note).toBeVisible();
   await expect(note).toContainText('most active MQTT observers');
   await expect(note).toContainText('not necessarily the best fit for your exact location');
