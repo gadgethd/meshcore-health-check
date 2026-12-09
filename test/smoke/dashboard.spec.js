@@ -427,6 +427,7 @@ test('All selects the allowed scope, Default Set ranks that scope, reload restor
   }).toBe(true);
   await page.getByRole('button', { name: 'Default Set', exact: true }).click();
   await expect.poll(async () => (await mappedState(page)).markers.map((m) => /CT top/.test(m.popup))).toEqual([true]);
+  await page.locator('#new-session-button').click();
   await expect.poll(() => targets.at(-1)).toEqual([rows[1].key]);
   await page.reload();
   await page.locator('#observer-customization > summary').click();
@@ -498,9 +499,9 @@ for (const used of [false, true]) {
     }
     await page.getByRole('button', { name: /^CDG/ }).click();
     await expect.poll(async () => (await mappedState(page)).markers.length).toBe(2);
+    await expect.poll(async () => (await mappedState(page)).center.lng).toBeGreaterThan(0);
     const region = await mappedState(page);
     expect(region.markers.every((m) => /Transition [56]/.test(m.popup) && m.visible)).toBe(true);
-    expect(region.center.lng).toBeGreaterThan(0);
     await page.reload();
     await page.locator('#observer-customization > summary').click();
     await expect.poll(async () => (await mappedState(page)).markers.length).toBe(7);
@@ -607,6 +608,7 @@ test('nearby opt-in selects deterministic top ten, distances and keys-only sessi
   await expect(page.locator('#nearby-results li')).toHaveCount(10);
   await expect(page.locator('#nearby-results li').first()).toContainText('Nearby 1');
   await expect(page.locator('#nearby-results li').first()).toContainText('0.0 mi');
+  await page.locator('#new-session-button').click();
   const payload = (await posted).postDataJSON();
   expect(Object.keys(payload)).toEqual(['expectedObserverKeys']);
   expect(payload.expectedObserverKeys).toEqual(rows.map((o) => o.key).sort().slice(0, 10));
@@ -696,7 +698,7 @@ function mapBootstrap(observerDirectory, cartoBasemapKey = 'test-carto-key') {
       eyebrow: 'MeshCore Observer Coverage',
       headline: 'Check your mesh reach.',
       description: 'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.',
-      version: '1.4.2',
+      version: '1.4.3',
       repoUrl: 'https://github.com/yellowcooln/meshcore-health-check',
       changesUrl: 'https://github.com/yellowcooln/meshcore-health-check/blob/main/CHANGES.md',
     },
@@ -1018,7 +1020,7 @@ test('keyless dark map renders with real MapLibre and releases canvases on theme
   expect(workers.length).toBeGreaterThan(0);
   expect(workers.every((url) => {
     const worker = new URL(url);
-    return worker.pathname === '/vendor/maplibre/maplibre-gl-worker.mjs' && worker.search === '?v=6.16.0';
+    return worker.pathname === '/vendor/maplibre/maplibre-gl-worker.mjs' && worker.search === '?v=6.20.0';
   })).toBe(true);
   await expect(page.locator('.leaflet-control-attribution')).toContainText('OpenFreeMap');
   await expect(page.locator('.leaflet-control-attribution')).toContainText('OpenMapTiles');

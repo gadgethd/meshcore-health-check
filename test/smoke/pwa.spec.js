@@ -5,6 +5,7 @@ test('installs the service worker and serves the cached shell offline', async ({
 
   await expect.poll(async () => (await context.serviceWorkers())
     .some((worker) => worker.url().endsWith('/sw.js'))).toBe(true);
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   await page.reload();
   await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
   const activeWorkerUrl = await page.evaluate(async () => {
