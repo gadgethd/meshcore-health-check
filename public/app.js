@@ -1,3 +1,4 @@
+import { appPath, embedded } from './app-path.js';
 import './map-renderer.js';
 import { renderCheckGuidance } from './check-guidance.js';
 import { nearestObservers } from './nearest-observers.js';
@@ -8,7 +9,7 @@ const SESSION_HISTORY_STORAGE_KEY = 'mesh-health-check-session-history';
 const OBSERVER_ALLOWLIST_STORAGE_KEY = 'mesh-health-check-observer-allowlist';
 const UI_THEME_STORAGE_KEY = 'mesh-health-check-ui-theme';
 const ANALYZER_BASE_URL = 'https://analyzer.letsmesh.net/packets?packet_hash=';
-const SHARE_ROUTE_PREFIX = '/share/';
+const SHARE_ROUTE_PREFIX = appPath('/share/');
 let deferredInstallPrompt = null;
 
 const ui = {
@@ -465,7 +466,7 @@ function removeTrackedSession(sessionId) {
 }
 
 async function apiFetch(url, options = {}) {
-  return fetch(url, {
+  return fetch(appPath(url), {
     credentials: 'same-origin',
     ...options,
     headers: {
@@ -826,11 +827,11 @@ function updateRing(percent, label) {
 }
 
 function redirectToLanding() {
-  window.location.href = '/';
+  window.location.href = appPath('/');
 }
 
 async function registerPwa() {
-  if ('serviceWorker' in navigator) {
+  if (!embedded && 'serviceWorker' in navigator) {
     try {
       await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
     } catch {
@@ -939,8 +940,8 @@ async function createSession() {
     state.sharedSessionMissing = false;
     state.currentSessionId = session.id;
     sessionStorage.setItem(SESSION_STORAGE_KEY, session.id);
-    if (window.location.pathname !== '/app') {
-      window.history.replaceState({}, '', '/app');
+    if (window.location.pathname !== appPath('/app')) {
+      window.history.replaceState({}, '', appPath('/app'));
     }
     upsertTrackedSession(session);
     render();
@@ -1567,7 +1568,7 @@ function ensureObserverMap() {
 }
 
 function openStreetMapLayer() {
-  return window.L.tileLayer('/tiles/osm/{z}/{x}/{y}.png', {
+  return window.L.tileLayer(appPath('/tiles/osm/{z}/{x}/{y}.png'), {
     maxZoom: 19,
     className: state.uiTheme === 'dark' ? 'observer-basemap-dark' : 'observer-basemap-light',
     attribution: '&copy; OpenStreetMap contributors',
@@ -2304,8 +2305,22 @@ function render() {
 }
 
 function applySnapshot(snapshot) {
-  if (!state.snapshot && snapshot.defaultRegions?.length === 1) {
-    state.selectedRegion = snapshot.defaultRegions[0];
+  if (!state.snapshot) {
+    const params = new URLSearchParams(window.location.search);
+    const directory = snapshot.observerDirectory || [];
+    const requestedKey = params.get('node')?.toUpperCase();
+    const observer = directory.find(entry => entry.key === requestedKey);
+    const requestedRegion = params.get('region');
+    const region = snapshot.availableRegions?.find(name => name.toLowerCase() === requestedRegion?.toLowerCase());
+    if (observer) {
+      state.selectedObserverKeys = [observer.key];
+    } else if (region) {
+      state.selectedRegion = region;
+      state.regionSelectionApplied = true;
+      state.selectedObserverKeys = observerKeysForRegionSelection(snapshot);
+    } else if (snapshot.defaultRegions?.length === 1) {
+      state.selectedRegion = snapshot.defaultRegions[0];
+    }
   }
   const previousRegionGroup = state.selectedRegionGroup;
   const previousRegion = state.selectedRegion;
@@ -2434,7 +2449,8 @@ function connectSocket() {
   }
 
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const socket = new WebSocket(`${protocol}//${window.location.host}${state.snapshot?.websocket?.path || '/'}`);
+  const socketPath = embedded ? appPath('/ws') : state.snapshot?.websocket?.path || '/';
+  const socket = new WebSocket(`${protocol}//${window.location.host}${socketPath}`);
   state.socket = socket;
 
   socket.addEventListener('message', (event) => {

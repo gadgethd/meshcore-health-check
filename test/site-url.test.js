@@ -22,6 +22,7 @@ process.env.OBSERVERS_FILE = observerFile;
 process.env.OBSERVER_ACTIVITY_FILE = observerActivityFile;
 process.env.RESULTS_FILE = resultsFile;
 process.env.SITE_URL = 'https://mesh.example.org/check/';
+process.env.EMBEDDED_BASE_PATH = '/tools/health-check';
 
 const serverModule = await import(
   `${pathToFileURL(path.join(REPO_DIR, 'server.js')).href}?site-url-test=${Date.now()}`
@@ -88,4 +89,34 @@ test('SITE_URL is used for server-rendered public metadata', async () => {
   const html = await response.text();
   assert.match(html, /<meta property="og:url" content="https:\/\/mesh\.example\.org\/check\/share\/example-session">/);
   assert.match(html, /<meta property="og:image" content="https:\/\/mesh\.example\.org\/check\/logo\.png">/);
+});
+
+
+test('the mounted dashboard retains its assets, frame policy and share links', async () => {
+  const mount = '/tools/health-check';
+  const standalone = await fetch(`${baseUrl}/app`);
+  assert.equal(standalone.headers.get('x-frame-options'), 'DENY');
+  assert.match(standalone.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+
+  const mounted = await fetch(baseUrl + mount + '/', { redirect: 'manual' });
+  assert.equal(mounted.headers.get('location'), mount + '/app');
+  const app = await fetch(baseUrl + mount + '/app');
+  assert.equal(app.headers.get('x-frame-options'), 'SAMEORIGIN');
+  assert.match(app.headers.get('content-security-policy'), /frame-ancestors 'self'/);
+  assert.match(await app.text(), /src="\/tools\/health-check\/app\.js\?v=/);
+
+  for (const asset of ['/app.js', '/app-path.js', '/vendor/leaflet/leaflet.js', '/styles.css']) {
+    assert.equal((await fetch(baseUrl + mount + asset)).status, 200, asset);
+  }
+  const bootstrap = await fetch(baseUrl + mount + '/api/bootstrap');
+  assert.equal((await bootstrap.json()).websocket.path, mount + '/ws');
+  assert.match(bootstrap.headers.get('set-cookie'), /Path=\/tools\/health-check\/ws/);
+
+  const session = await (await fetch(baseUrl + mount + '/api/sessions', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  })).json();
+  assert.equal(session.shareUrl, baseUrl + mount + '/share/' + session.id);
+  const share = await fetch(session.shareUrl);
+  assert.equal(share.status, 200);
+  assert.match(await share.text(), /href="\/tools\/health-check\/app"/);
 });

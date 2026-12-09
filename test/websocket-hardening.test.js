@@ -24,6 +24,7 @@ process.env.OBSERVERS_FILE = observerFile;
 process.env.OBSERVER_ACTIVITY_FILE = observerActivityFile;
 process.env.RESULTS_FILE = resultsFile;
 process.env.WS_ALLOWED_ORIGINS = 'https://allowed.example';
+process.env.EMBEDDED_BASE_PATH = '/tools/health-check';
 process.env.WS_ALLOW_MISSING_ORIGIN = 'true';
 process.env.MAX_WS_CONNECTIONS = '8';
 process.env.MAX_WS_CONNECTIONS_PER_IP = '3';
@@ -38,7 +39,7 @@ const { flushScheduledWrites, server } = await import(
 let wsUrl = '';
 
 async function socketOptions(options) {
-  const response = await fetch(wsUrl.replace(/^ws:/, 'http:') + '/api/bootstrap', { headers: options.headers });
+  const response = await fetch(wsUrl.replace(/^ws:/, 'http:') + (options.bootstrapPath ?? '/api/bootstrap'), { headers: options.headers });
   const cookie = response.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
   return { origin: 'https://allowed.example', ...options, headers: { cookie, ...options.headers } };
 }
@@ -160,4 +161,17 @@ test('connection-attempt rate limiting rejects only the excess IP', async () => 
     headers: { 'x-forwarded-for': '198.51.100.26' },
   });
   await closeSocket(unaffectedSocket);
+});
+
+
+test('the mounted socket accepts only the website origin and its bootstrap token', async () => {
+  const url = `${wsUrl}/tools/health-check/ws`;
+  const options = {
+    origin: wsUrl.replace(/^ws:/, 'http:'),
+    bootstrapPath: '/tools/health-check/api/bootstrap',
+    headers: { 'x-forwarded-for': '203.0.113.27' },
+  };
+  assert.equal(await rejectedStatus({ ...options, origin: 'https://allowed.example' }, url), 403);
+  const socket = await openSocket(options, url);
+  await closeSocket(socket);
 });
