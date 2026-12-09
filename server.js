@@ -9,12 +9,14 @@ import {
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
+import { loadMeshcoreScopes, recognizeMeshcoreScope, recordedMeshcoreScopes } from './lib/meshcore-scopes.js';
 import express from 'express';
 import mqtt from 'mqtt';
-import { WebSocketServer } from 'ws';
+import { createWebSocketHub } from './lib/websocket-hub.js';
 import { createTileRouter } from './lib/tile-proxy.js';
 import {
   calculateChannelHash,
+  parsePacketHex,
   normalizeHex,
   normalizeKey,
   normalizeLogLevel,
@@ -30,6 +32,7 @@ const {
   MeshCorePacketDecoder,
   PayloadType: MeshCorePayloadType,
 } = require('@michaelhart/meshcore-decoder');
+const proxyaddr = require('proxy-addr');
 const APP_VERSION = String(require('./package.json').version || '').trim() || '0.0.0';
 const IS_MAIN_MODULE = process.argv[1]
   ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
@@ -80,6 +83,8 @@ function envValue(name, fallback = '') {
   }
   return fallback;
 }
+
+const meshcoreScopes = loadMeshcoreScopes(envValue('MESHCORE_REGION_SCOPES_FILE'));
 
 function envNumber(name, fallback) {
   const raw = envValue(name, '');
@@ -154,10 +159,10 @@ function normalizeSiteUrl(value) {
   }
 }
 
-function normalizeWebSocketOrigin(value) {
+function normalizeHttpOrigin(value) {
   const raw = String(value || '').trim();
-  if (!raw || raw === '*') {
-    return raw;
+  if (!raw) {
+    return '';
   }
   try {
     const parsed = new URL(raw);
@@ -168,6 +173,19 @@ function normalizeWebSocketOrigin(value) {
   } catch {
     return '';
   }
+}
+
+function normalizeWebSocketPath(value) {
+  const candidate = ensureLeadingSlash(String(value || '/').trim());
+  if (candidate.startsWith('//') || /[?#\r\n]/.test(candidate)) {
+    return '/';
+  }
+  return candidate;
+}
+
+function normalizeCodePrefix(value) {
+  const trimmed = String(value || '').trim();
+  return /^[A-Za-z0-9]{1,8}$/.test(trimmed) ? trimmed.toUpperCase() : 'MHC';
 }
 
 function normalizeDistanceUnit(value) {
@@ -362,16 +380,24 @@ const RESULTS_FILE = envValue('RESULTS_FILE', path.join('data', 'session-results
 const RESULTS_FILE_PATH = resolveAppPath(RESULTS_FILE);
 const APP_TITLE = envValue('APP_TITLE', 'Mesh Health Check');
 const APP_EYEBROW = envValue('APP_EYEBROW', 'MeshCore Observer Coverage');
-const APP_HEADLINE = envValue('APP_HEADLINE', 'Check your mesh reach.');
+const APP_HEADLINE = envValue('APP_HEADLINE', 'MeshCore radio coverage check');
 const APP_DESCRIPTION = envValue(
   'APP_DESCRIPTION',
   'Generate a test code, send it to the configured channel, and watch observer coverage build in real time.',
 );
 const SITE_URL = normalizeSiteUrl(envValue('SITE_URL', ''));
 const CORESCOPE_URL = normalizeSiteUrl(envValue('CORESCOPE_URL', ''));
+const CARTO_BASEMAP_KEY = envValue('CARTO_BASEMAP_KEY', '');
 const DISTANCE_UNIT = normalizeDistanceUnit(envValue('DISTANCE_UNIT', 'mi'));
+const CODE_PREFIX = normalizeCodePrefix(envValue('CODE_PREFIX', 'MHC'));
+const BROWSER_LOCATION_ENABLED = envBool('BROWSER_LOCATION_ENABLED', true);
+const ALLOW_LONGER_TEST_CODES = envBool('ALLOW_LONGER_TEST_CODES', false);
+const NEARBY_DEFAULT_RADIUS = Number(envValue('NEARBY_DEFAULT_RADIUS', '100'));
+if (![5, 10, 15, 20, 25, 50, 75, 100, 150, 200].includes(NEARBY_DEFAULT_RADIUS)) {
+  throw new Error('NEARBY_DEFAULT_RADIUS must be one of 5, 10, 15, 20, 25, 50, 75, 100, 150, 200 (in DISTANCE_UNIT)');
+}
 const PWA_APP_NAME = 'Mesh Reach';
-const REPO_URL = 'https://github.com/yellowcooln/meshcore-health-check';
+const REPO_URL = 'https://github.com/gadgethd/meshcore-health-check';
 const EXTERNAL_LINK_URL = normalizeSiteUrl(envValue('EXTERNAL_LINK_URL', ''));
 const EXTERNAL_LINK_LABEL = envValue('EXTERNAL_LINK_LABEL', '');
 const DASH_BROKER_HOST = envValue('DASH_BROKER_HOST', '');
@@ -400,7 +426,7 @@ const TURNSTILE_TOKEN_TTL_SECONDS = Math.max(
   300,
   envNumber('TURNSTILE_TOKEN_TTL_SECONDS', 86400),
 );
-const TURNSTILE_BOT_BYPASS = envBool('TURNSTILE_BOT_BYPASS', true);
+const TURNSTILE_BOT_BYPASS = envBool('TURNSTILE_BOT_BYPASS', false);
 const TURNSTILE_BOT_ALLOWLIST = dedupe(
   (
     envValue(
@@ -432,6 +458,56 @@ const SESSION_RATE_MAX = Math.max(
   1,
   envNumber('SESSION_RATE_MAX', 30),
 );
+const RATE_LIMIT_BUCKET_MAX = Math.max(
+  100,
+  Math.round(Math.min(envNumber('RATE_LIMIT_BUCKET_MAX', 10000), envNumber('MAX_RATE_LIMIT_BUCKETS', Number.POSITIVE_INFINITY))),
+);
+const WEBSOCKET_PATH = normalizeWebSocketPath(envValue('WEBSOCKET_PATH', '/'));
+const WEBSOCKET_ALLOWED_ORIGINS = dedupe(
+  [
+    ...envList('WEBSOCKET_ALLOWED_ORIGINS'),
+    ...envList('WS_ALLOWED_ORIGINS'),
+    SITE_URL,
+  ]
+    .map(normalizeHttpOrigin)
+    .filter(Boolean),
+);
+const WEBSOCKET_TOKEN_COOKIE_NAME = envValue(
+  'WEBSOCKET_TOKEN_COOKIE_NAME',
+  `${TURNSTILE_COOKIE_NAME}_ws`,
+);
+const WEBSOCKET_TOKEN_TTL_SECONDS = Math.max(
+  10,
+  Math.min(300, Math.round(envNumber('WEBSOCKET_TOKEN_TTL_SECONDS', 60))),
+);
+const WEBSOCKET_GLOBAL_CAP = Math.max(
+  1,
+  Math.round(Math.min(envNumber('WEBSOCKET_GLOBAL_CAP', 200), envNumber('MAX_WS_CONNECTIONS', Number.POSITIVE_INFINITY))),
+);
+const WEBSOCKET_PER_IP_CAP = Math.max(
+  1,
+  Math.min(
+    WEBSOCKET_GLOBAL_CAP,
+    Math.round(Math.min(envNumber('WEBSOCKET_PER_IP_CAP', 5), envNumber('MAX_WS_CONNECTIONS_PER_IP', Number.POSITIVE_INFINITY))),
+  ),
+);
+const WEBSOCKET_MAX_PAYLOAD_BYTES = Math.max(
+  1024,
+  Math.round(Math.min(envNumber('WEBSOCKET_MAX_PAYLOAD_BYTES', 16384), envNumber('MAX_WS_MESSAGE_BYTES', Number.POSITIVE_INFINITY))),
+);
+const WEBSOCKET_MAX_BUFFERED_AMOUNT_BYTES = Math.max(
+  WEBSOCKET_MAX_PAYLOAD_BYTES,
+  Math.round(Math.min(envNumber('WEBSOCKET_MAX_BUFFERED_AMOUNT_BYTES', 1048576), envNumber('MAX_WS_BUFFERED_BYTES', Number.POSITIVE_INFINITY))),
+);
+const WEBSOCKET_HEARTBEAT_INTERVAL_MS = Math.max(
+  5,
+  Math.round(envNumber('WEBSOCKET_HEARTBEAT_INTERVAL_SECONDS', envNumber('WS_HEARTBEAT_INTERVAL_MS', 30000) / 1000)),
+) * 1000;
+const WEBSOCKET_IDLE_TIMEOUT_MS = Math.max(
+  WEBSOCKET_HEARTBEAT_INTERVAL_MS * 2,
+  Math.round(envNumber('WEBSOCKET_IDLE_TIMEOUT_SECONDS', 90)) * 1000,
+);
+const WEBSOCKET_TOKEN_MAX = Math.max(100, WEBSOCKET_GLOBAL_CAP * 4);
 const OBSERVER_ACTIVE_WINDOW_MS = Math.max(
   60,
   envNumber('OBSERVER_ACTIVE_WINDOW_SECONDS', 900),
@@ -461,26 +537,6 @@ const MAX_OBSERVER_ENTRIES = Math.max(
   1,
   Math.round(envNumber('MAX_OBSERVER_ENTRIES', 10000)),
 );
-const MAX_RATE_LIMIT_BUCKETS = Math.max(
-  1,
-  Math.round(envNumber('MAX_RATE_LIMIT_BUCKETS', 10000)),
-);
-const MAX_WS_CONNECTIONS = Math.max(
-  1,
-  Math.round(envNumber('MAX_WS_CONNECTIONS', 512)),
-);
-const MAX_WS_CONNECTIONS_PER_IP = Math.max(
-  1,
-  Math.round(envNumber('MAX_WS_CONNECTIONS_PER_IP', 128)),
-);
-const MAX_WS_MESSAGE_BYTES = Math.max(
-  1,
-  Math.round(envNumber('MAX_WS_MESSAGE_BYTES', 1048576)),
-);
-const MAX_WS_BUFFERED_BYTES = Math.max(
-  65536,
-  Math.round(envNumber('MAX_WS_BUFFERED_BYTES', 1048576)),
-);
 const WS_CONNECTION_RATE_WINDOW_MS = Math.max(
   1,
   envNumber('WS_CONNECTION_RATE_WINDOW_SECONDS', 60),
@@ -488,25 +544,6 @@ const WS_CONNECTION_RATE_WINDOW_MS = Math.max(
 const WS_CONNECTION_RATE_MAX = Math.max(
   1,
   Math.round(envNumber('WS_CONNECTION_RATE_MAX', 6000)),
-);
-const WS_MESSAGE_RATE_WINDOW_MS = Math.max(
-  1,
-  envNumber('WS_MESSAGE_RATE_WINDOW_SECONDS', 60),
-) * 1000;
-const WS_MESSAGE_RATE_MAX = Math.max(
-  1,
-  Math.round(envNumber('WS_MESSAGE_RATE_MAX', 12000)),
-);
-const WS_ORIGIN_CHECK_ENABLED = envBool('WS_ORIGIN_CHECK_ENABLED', true);
-const WS_ALLOW_MISSING_ORIGIN = envBool('WS_ALLOW_MISSING_ORIGIN', true);
-const WS_ALLOWED_ORIGINS = dedupe(
-  envList('WS_ALLOWED_ORIGINS')
-    .map(normalizeWebSocketOrigin)
-    .filter(Boolean),
-);
-const WS_HEARTBEAT_INTERVAL_MS = Math.max(
-  10000,
-  Math.round(envNumber('WS_HEARTBEAT_INTERVAL_MS', 30000)),
 );
 const SESSION_TTL_MS = Math.max(60, envNumber('SESSION_TTL_SECONDS', 600)) * 1000;
 const RESULT_RETENTION_MS = Math.max(
@@ -724,6 +761,48 @@ function loadRegionBoundaries() {
 }
 
 const regionBoundaries = loadRegionBoundaries();
+const allowedRegionGroups = envList('ALLOWED_REGION_GROUPS');
+const allowedRegions = envList('ALLOWED_REGIONS');
+const geographicScopeEnabled = allowedRegionGroups.length > 0 || allowedRegions.length > 0;
+const initialRegion = String(process.env.INITIAL_REGION || '').trim();
+const defaultRegions = initialRegion ? [initialRegion] : [];
+const geographicDefaultsEnabled = defaultRegions.length > 0;
+if (geographicScopeEnabled || geographicDefaultsEnabled) {
+  if (regionBoundaries.length === 0) {
+    throw new Error('Geographic scope requires a readable REGIONS_FILE with region boundaries');
+  }
+  for (const [setting, labels, property] of [
+    ['ALLOWED_REGION_GROUPS', allowedRegionGroups, 'group'],
+    ['ALLOWED_REGIONS', allowedRegions, 'name'],
+    ['INITIAL_REGION', defaultRegions, 'name'],
+  ]) {
+    const known = new Set(regionBoundaries.map((boundary) => boundary[property]));
+    const unknown = labels.filter((label) => !known.has(label));
+    if (unknown.length) throw new Error(`Geographic scope: unknown ${setting} labels: ${unknown.join(', ')}`);
+  }
+}
+
+if (geographicScopeEnabled) {
+  const outside = defaultRegions.filter((region) => regionBoundaries
+    .filter((boundary) => boundary.name === region)
+    .some((boundary) => !allowedRegions.includes(region) && !allowedRegionGroups.includes(boundary.group)));
+  if (outside.length) throw new Error(`Geographic scope: INITIAL_REGION outside allowed scope: ${outside.join(', ')}`);
+}
+
+function observerKeyInDefaultScope(key) {
+  if (!observerKeyInGeographicScope(key)) return false;
+  if (!geographicDefaultsEnabled) return true;
+  const observer = observerState.get(key) || observerProfiles.get(key);
+  return defaultRegions.includes(deriveRegionInfo(observer?.lat, observer?.lon).region);
+}
+
+// Scope is a website selection boundary, never an MQTT ingestion filter.
+function observerKeyInGeographicScope(key) {
+  if (!geographicScopeEnabled) return true;
+  const observer = observerState.get(key) || observerProfiles.get(key);
+  const info = deriveRegionInfo(observer?.lat, observer?.lon);
+  return Boolean(info.region && (allowedRegions.includes(info.region) || allowedRegionGroups.includes(info.regionGroup)));
+}
 
 function deriveRegionInfo(lat, lon) {
   if (lat == null || lon == null || regionBoundaries.length === 0) {
@@ -773,6 +852,7 @@ const sessions = new Map();
 const messageToSession = new Map();
 const rateLimitBuckets = new Map();
 const turnstileAuthTokens = new Map();
+const webSocketAuthTokens = new Map();
 let observerNamesWriteTimer = null;
 let observerActivityWriteTimer = null;
 let resultsWriteTimer = null;
@@ -950,6 +1030,7 @@ function serializeSessionRecord(session) {
       count: Math.max(1, Number(receipt.count || 1)),
       topic: String(receipt.topic || ''),
       messageHash: normalizeMessageHash(receipt.messageHash),
+      meshcoreScopes: recordedMeshcoreScopes(receipt.meshcoreScopes),
       packetType: receipt.packetType,
       channelName: String(receipt.channelName || ''),
       rssi: Number.isFinite(Number(receipt.rssi)) ? Number(receipt.rssi) : null,
@@ -992,6 +1073,7 @@ function restoreSessionRecord(rawSession) {
       count: Math.max(1, Number(rawReceipt?.count || 1)),
       topic: String(rawReceipt?.topic || ''),
       messageHash: normalizeMessageHash(rawReceipt?.messageHash || rawSession.messageHash || ''),
+      meshcoreScopes: recordedMeshcoreScopes(rawReceipt?.meshcoreScopes),
       packetType: rawReceipt?.packetType ?? null,
       channelName: String(rawReceipt?.channelName || rawSession.channelName || ''),
       rssi: Number.isFinite(Number(rawReceipt?.rssi)) ? Number(rawReceipt.rssi) : null,
@@ -1504,12 +1586,18 @@ function renderHtmlTemplate(template, request, pageTitleSuffix = '') {
 }
 
 function clientAddress(requestLike) {
-  return (
-    requestLike.ip ||
-    requestLike.socket?.remoteAddress ||
-    requestLike.connection?.remoteAddress ||
-    'unknown'
-  );
+  if (requestLike.ip) {
+    return requestLike.ip;
+  }
+  try {
+    return proxyaddr(requestLike, app.get('trust proxy fn'));
+  } catch {
+    return (
+      requestLike.socket?.remoteAddress ||
+      requestLike.connection?.remoteAddress ||
+      'unknown'
+    );
+  }
 }
 
 function isAllowlistedTurnstileBot(requestLike) {
@@ -1523,59 +1611,49 @@ function isAllowlistedTurnstileBot(requestLike) {
   return TURNSTILE_BOT_ALLOWLIST.some((token) => token && userAgent.includes(token));
 }
 
-function pruneRateLimitBuckets(now = Date.now()) {
-  let removed = false;
+function pruneRateLimitBuckets(now = Date.now(), maximumSize = RATE_LIMIT_BUCKET_MAX) {
   for (const [key, bucket] of rateLimitBuckets.entries()) {
     if (!bucket || bucket.resetAt <= now) {
       rateLimitBuckets.delete(key);
-      removed = true;
     }
   }
 
-  if (rateLimitBuckets.size > MAX_RATE_LIMIT_BUCKETS) {
-    const overflow = rateLimitBuckets.size - MAX_RATE_LIMIT_BUCKETS;
-    const oldest = [...rateLimitBuckets.entries()]
-      .sort(([, left], [, right]) => left.resetAt - right.resetAt)
-      .slice(0, overflow);
-    for (const [key] of oldest) {
-      rateLimitBuckets.delete(key);
-      removed = true;
-    }
+  const overflow = rateLimitBuckets.size - Math.max(0, maximumSize);
+  if (overflow <= 0) {
+    return;
   }
-  return removed;
+  const oldestKeys = [...rateLimitBuckets.entries()]
+    .sort((left, right) => left[1].resetAt - right[1].resetAt)
+    .slice(0, overflow)
+    .map(([key]) => key);
+  for (const key of oldestKeys) {
+    rateLimitBuckets.delete(key);
+  }
 }
 
 function consumeRateLimitBucket(key, maxRequests, windowMs, now = Date.now()) {
-  pruneRateLimitBuckets(now);
   const existing = rateLimitBuckets.get(key);
   if (!existing || existing.resetAt <= now) {
-    rateLimitBuckets.set(key, {
-      count: 1,
-      resetAt: now + windowMs,
-    });
+    if (!existing && rateLimitBuckets.size >= RATE_LIMIT_BUCKET_MAX) {
+      pruneRateLimitBuckets(now, RATE_LIMIT_BUCKET_MAX - 1);
+    }
+    rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
     return { allowed: true, retryAfter: 0 };
   }
-
   existing.count += 1;
-  if (existing.count <= maxRequests) {
-    return { allowed: true, retryAfter: 0 };
-  }
-
   return {
-    allowed: false,
+    allowed: existing.count <= maxRequests,
     retryAfter: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
   };
 }
 
 function rateLimit(namespace, maxRequests, windowMs) {
   return (request, response, next) => {
-    const key = `${namespace}:${clientAddress(request)}`;
-    const result = consumeRateLimitBucket(key, maxRequests, windowMs);
+    const result = consumeRateLimitBucket(`${namespace}:${clientAddress(request)}`, maxRequests, windowMs);
     if (result.allowed) {
       next();
       return;
     }
-
     response.setHeader('Retry-After', String(result.retryAfter));
     response.status(429).json({ error: 'rate_limited', retryAfter: result.retryAfter });
   };
@@ -1588,12 +1666,18 @@ function turnstileCookieIsSecure(request) {
   return String(request.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https';
 }
 
-function buildTurnstileCookieHeader(request, value, maxAgeSeconds) {
+function buildCookieHeader(
+  request,
+  name,
+  value,
+  maxAgeSeconds,
+  { cookiePath = '/', sameSite = 'Lax' } = {},
+) {
   const attributes = [
-    `${TURNSTILE_COOKIE_NAME}=${encodeURIComponent(value)}`,
+    `${name}=${encodeURIComponent(value)}`,
     'HttpOnly',
-    'Path=/',
-    'SameSite=Lax',
+    `Path=${cookiePath}`,
+    `SameSite=${sameSite}`,
     `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
   ];
   if (turnstileCookieIsSecure(request)) {
@@ -1602,11 +1686,24 @@ function buildTurnstileCookieHeader(request, value, maxAgeSeconds) {
   return attributes.join('; ');
 }
 
-function setTurnstileCookie(request, response, authToken) {
+function appendSetCookieHeader(response, cookieHeader) {
+  const existing = response.getHeader('Set-Cookie');
+  if (!existing) {
+    response.setHeader('Set-Cookie', cookieHeader);
+    return;
+  }
   response.setHeader(
     'Set-Cookie',
-    buildTurnstileCookieHeader(
+    Array.isArray(existing) ? [...existing, cookieHeader] : [existing, cookieHeader],
+  );
+}
+
+function setTurnstileCookie(request, response, authToken) {
+  appendSetCookieHeader(
+    response,
+    buildCookieHeader(
       request,
+      TURNSTILE_COOKIE_NAME,
       authToken,
       TURNSTILE_TOKEN_TTL_SECONDS,
     ),
@@ -1614,9 +1711,9 @@ function setTurnstileCookie(request, response, authToken) {
 }
 
 function clearTurnstileCookie(request, response) {
-  response.setHeader(
-    'Set-Cookie',
-    buildTurnstileCookieHeader(request, '', 0),
+  appendSetCookieHeader(
+    response,
+    buildCookieHeader(request, TURNSTILE_COOKIE_NAME, '', 0),
   );
 }
 
@@ -1644,11 +1741,8 @@ function extractTurnstileAuthToken(requestLike) {
   return String(cookies[TURNSTILE_COOKIE_NAME] || '').trim();
 }
 
-function hasTurnstileAccess(requestLike) {
+function hasApiAccess(requestLike) {
   if (!TURNSTILE_ENABLED) {
-    return true;
-  }
-  if (isAllowlistedTurnstileBot(requestLike)) {
     return true;
   }
   cleanupExpiredTurnstileTokens();
@@ -1659,6 +1753,99 @@ function hasTurnstileAccess(requestLike) {
   const expiresAt = turnstileAuthTokens.get(authToken);
   if (!expiresAt || expiresAt <= Date.now()) {
     turnstileAuthTokens.delete(authToken);
+    return false;
+  }
+  return true;
+}
+
+function hasPreviewAccess(requestLike) {
+  return hasApiAccess(requestLike) || isAllowlistedTurnstileBot(requestLike);
+}
+
+function pruneWebSocketAuthTokens(now = Date.now(), maximumSize = WEBSOCKET_TOKEN_MAX) {
+  for (const [token, record] of webSocketAuthTokens.entries()) {
+    if (!record || record.expiresAt <= now) {
+      webSocketAuthTokens.delete(token);
+    }
+  }
+
+  const overflow = webSocketAuthTokens.size - Math.max(0, maximumSize);
+  if (overflow <= 0) {
+    return;
+  }
+  const oldestTokens = [...webSocketAuthTokens.entries()]
+    .sort((left, right) => left[1].expiresAt - right[1].expiresAt)
+    .slice(0, overflow)
+    .map(([token]) => token);
+  for (const token of oldestTokens) {
+    webSocketAuthTokens.delete(token);
+  }
+}
+
+function extractWebSocketAuthToken(requestLike) {
+  const cookies = parseCookies(requestLike.headers?.cookie || '');
+  return String(cookies[WEBSOCKET_TOKEN_COOKIE_NAME] || '').trim();
+}
+
+function ensureWebSocketAuthToken(
+  request,
+  response,
+  apiAccessGranted = hasApiAccess(request),
+) {
+  if (!apiAccessGranted) {
+    return false;
+  }
+
+  const now = Date.now();
+  const address = clientAddress(request);
+  pruneWebSocketAuthTokens(now);
+  const existingToken = extractWebSocketAuthToken(request);
+  const existing = webSocketAuthTokens.get(existingToken);
+  const refreshWindowMs = Math.min(
+    10000,
+    Math.floor((WEBSOCKET_TOKEN_TTL_SECONDS * 1000) / 2),
+  );
+  if (
+    existing &&
+    existing.address === address &&
+    existing.expiresAt > now + refreshWindowMs
+  ) {
+    return true;
+  }
+
+  if (webSocketAuthTokens.size >= WEBSOCKET_TOKEN_MAX) {
+    pruneWebSocketAuthTokens(now, WEBSOCKET_TOKEN_MAX - 1);
+  }
+  const token = randomBytes(24).toString('base64url');
+  webSocketAuthTokens.set(token, {
+    address,
+    expiresAt: now + (WEBSOCKET_TOKEN_TTL_SECONDS * 1000),
+  });
+  appendSetCookieHeader(
+    response,
+    buildCookieHeader(
+      request,
+      WEBSOCKET_TOKEN_COOKIE_NAME,
+      token,
+      WEBSOCKET_TOKEN_TTL_SECONDS,
+      { cookiePath: WEBSOCKET_PATH, sameSite: 'Strict' },
+    ),
+  );
+  return true;
+}
+
+function hasWebSocketAccess(requestLike) {
+  if (!hasApiAccess(requestLike)) {
+    return false;
+  }
+  const now = Date.now();
+  pruneWebSocketAuthTokens(now);
+  const token = extractWebSocketAuthToken(requestLike);
+  const record = webSocketAuthTokens.get(token);
+  if (!record || record.expiresAt <= now) {
+    return false;
+  }
+  if (record.address !== clientAddress(requestLike)) {
     return false;
   }
   return true;
@@ -1808,25 +1995,25 @@ function decodeMeshPacket(rawHex) {
   }
 }
 
-function createCode() {
+function createCode(length) {
   const existingCodes = new Set(
     [...sessions.values()]
       .filter((session) => isRetainedSession(session))
       .map((session) => session.code),
   );
   for (let attempt = 0; attempt < 32; attempt += 1) {
-    const candidate = `MHC-${randomBytes(3).toString('hex').toUpperCase()}`;
+    const candidate = `${CODE_PREFIX}-${randomBytes(Math.ceil(length / 2)).toString('hex').slice(0, length).toUpperCase()}`;
     if (!existingCodes.has(candidate)) {
       return candidate;
     }
   }
-  return `MHC-${randomUUID().replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+  return null;
 }
 
 function activeObserverKeys(now = Date.now()) {
   const keys = [];
   for (const observer of observerState.values()) {
-    if (now - observer.lastPacketAt <= OBSERVER_ACTIVE_WINDOW_MS) {
+    if (now - observer.lastPacketAt <= OBSERVER_ACTIVE_WINDOW_MS && observerKeyInGeographicScope(observer.key)) {
       keys.push(observer.key);
     }
   }
@@ -1839,11 +2026,12 @@ function observerDisplayLabelForKey(observerKey) {
   return String(observer?.name || profile?.name || shortKey(observerKey));
 }
 
-function topObserverKeys(now = Date.now()) {
+function topObserverKeys(now = Date.now(), matches = observerKeyInDefaultScope) {
   const dayKeys = new Set(recentUtcDayKeys(OBSERVER_TOP_WINDOW_DAYS, now));
   const ranked = [];
 
   for (const [key, entry] of observerActivityHistory.entries()) {
+    if (!matches(key)) continue;
     const lastPacketAt = Math.max(0, Number(entry?.lastPacketAt || 0));
     if (OBSERVER_RETENTION_MS > 0 && (!lastPacketAt || now - lastPacketAt > OBSERVER_RETENTION_MS)) {
       continue;
@@ -1881,9 +2069,9 @@ function topObserverKeys(now = Date.now()) {
 }
 
 function defaultObserverTarget(now = Date.now()) {
-  if (KNOWN_OBSERVERS.length > 0) {
+  if (!geographicDefaultsEnabled && KNOWN_OBSERVERS.length > 0) {
     return {
-      keys: [...KNOWN_OBSERVERS],
+      keys: KNOWN_OBSERVERS.filter(observerKeyInDefaultScope),
       source: 'configured',
     };
   }
@@ -1895,7 +2083,7 @@ function defaultObserverTarget(now = Date.now()) {
     };
   }
   return {
-    keys: activeObserverKeys(now),
+    keys: activeObserverKeys(now).filter(observerKeyInDefaultScope),
     source: 'active-window',
   };
 }
@@ -1971,7 +2159,7 @@ function observerDirectory() {
   const now = Date.now();
   const defaultKeys = new Set(defaultObserverTarget().keys);
   return [...observerState.values()]
-    .filter((observer) => observerIsRetained(observer, now))
+    .filter((observer) => observerIsRetained(observer, now) && observerKeyInGeographicScope(observer.key))
     .sort((left, right) => {
       const leftDefault = defaultKeys.has(left.key) ? 1 : 0;
       const rightDefault = defaultKeys.has(right.key) ? 1 : 0;
@@ -2237,6 +2425,7 @@ function serializeSession(session, request = null) {
         count: report.count,
         topic: report.topic,
         messageHash: report.messageHash,
+        meshcoreScopes: recordedMeshcoreScopes(report.meshcoreScopes),
         packetType: report.packetType,
         channelName: report.channelName,
         rssi: report.rssi,
@@ -2359,6 +2548,7 @@ function snapshotPayload() {
 
   return {
     serverTime: Date.now(),
+    meshcoreScopes: { enabled: meshcoreScopes.enabled, count: meshcoreScopes.regions.length },
     site: {
       title: APP_TITLE,
       version: APP_VERSION,
@@ -2376,6 +2566,10 @@ function snapshotPayload() {
       broker: dashboardBrokerHost,
       topics: MQTT_TOPICS,
     },
+    map: {
+      cartoBasemapKey: CARTO_BASEMAP_KEY,
+      darkBasemapAvailable: true,
+    },
     turnstile: {
       enabled: TURNSTILE_ENABLED,
       siteKey: TURNSTILE_ENABLED ? TURNSTILE_SITE_KEY : '',
@@ -2389,10 +2583,34 @@ function snapshotPayload() {
       topCount: OBSERVER_TOP_COUNT,
       hashDisplayBytes: OBSERVER_HASH_DISPLAY_BYTES,
       distanceUnit: DISTANCE_UNIT,
+      nearbyDefaultRadius: NEARBY_DEFAULT_RADIUS,
+      browserLocationEnabled: BROWSER_LOCATION_ENABLED,
+    },
+    codeOptions: {
+      prefix: CODE_PREFIX,
+      minLength: 6,
+      maxLength: ALLOW_LONGER_TEST_CODES ? 16 : 6,
+      defaultLength: 6,
     },
     results: {
       retentionSeconds: Math.round(RESULT_RETENTION_MS / 1000),
     },
+    defaultRegions,
+    topObserverKeys: (() => {
+      const keys = new Set(directory.map((o) => o.key));
+      const ranked = topObserverKeys(Date.now(), (key) => keys.has(key));
+      return ranked.length ? ranked : activeObserverKeys().filter((key) => keys.has(key)).slice(0, OBSERVER_TOP_COUNT);
+    })(),
+    topObserverKeysByGroup: Object.fromEntries([...new Set(directory.map((o) => o.regionGroup).filter(Boolean))].map((group) => {
+      const keys = new Set(directory.filter((o) => o.regionGroup === group).map((o) => o.key));
+      const ranked = topObserverKeys(Date.now(), (key) => keys.has(key));
+      return [group, ranked.length ? ranked : activeObserverKeys().filter((key) => keys.has(key)).slice(0, OBSERVER_TOP_COUNT)];
+    })),
+    topObserverKeysByRegion: Object.fromEntries([...new Set(directory.map((o) => o.region).filter(Boolean))].map((region) => {
+      const keys = new Set(directory.filter((o) => o.region === region).map((o) => o.key));
+      const ranked = topObserverKeys(Date.now(), (key) => keys.has(key));
+      return [region, ranked.length ? ranked : activeObserverKeys().filter((key) => keys.has(key)).slice(0, OBSERVER_TOP_COUNT)];
+    })),
     defaultObserverKeys: defaultTarget.keys,
     defaultObservers,
     defaultObserverSource: defaultTarget.source,
@@ -2401,6 +2619,7 @@ function snapshotPayload() {
     regionHierarchy,
     availableRegions: [...new Set(directory.map((o) => o.region).filter(Boolean))].sort(),
     availableRegionGroups: regionHierarchy.map((entry) => entry.group).filter(Boolean),
+    websocket: { path: WEBSOCKET_PATH },
     testChannel: {
       name: testChannelName,
       hash: testChannelHash || null,
@@ -2415,7 +2634,7 @@ function serializeBootstrap(request) {
     turnstile: {
       enabled: TURNSTILE_ENABLED,
       siteKey: TURNSTILE_ENABLED ? TURNSTILE_SITE_KEY : '',
-      verified: hasTurnstileAccess(request),
+      verified: hasApiAccess(request),
     },
   };
 }
@@ -2654,6 +2873,11 @@ function recordReceipt(session, packetInfo) {
   const observer = observerState.get(packetInfo.observerKey);
   const label = observer?.name || shortKey(packetInfo.observerKey);
   if (existing) {
+    const scopes = recordedMeshcoreScopes(existing.meshcoreScopes);
+    if (!scopes.some(scope => JSON.stringify(scope) === JSON.stringify(packetInfo.meshcoreScope))) {
+      scopes.push(packetInfo.meshcoreScope);
+    }
+    existing.meshcoreScopes = scopes;
     existing.lastSeenAt = packetInfo.seenAt;
     existing.count += 1;
     existing.path = [...packetInfo.path];
@@ -2675,6 +2899,7 @@ function recordReceipt(session, packetInfo) {
     count: 1,
     topic: packetInfo.topic,
     messageHash: packetInfo.messageHash,
+    meshcoreScopes: [packetInfo.meshcoreScope],
     packetType: packetInfo.packetType,
     channelName: packetInfo.channelName,
     rssi: packetInfo.rssi,
@@ -2783,6 +3008,7 @@ function pruneState() {
   changed = pruneObserverState(now) || changed;
 
   cleanupExpiredTurnstileTokens();
+  pruneWebSocketAuthTokens(now);
 
   for (const session of sessions.values()) {
     if (session.status !== 'expired' && now >= session.expiresAt) {
@@ -2964,7 +3190,10 @@ function handlePacketMessage(topic, observerKey, payloadBuffer) {
       );
     }
   }
-  if (!session || session.status === 'expired') {
+  if (!session && messageHash && messageToSession.has(messageHash)) {
+    session = sessions.get(messageToSession.get(messageHash)) || null;
+  }
+  if (!session || session.status === 'expired' || packetInfo.seenAt >= session.expiresAt) {
     return;
   }
 
@@ -2978,6 +3207,11 @@ function handlePacketMessage(topic, observerKey, payloadBuffer) {
     session.sender = sender;
   }
 
+  // Scope HMAC comparisons are receipt work, not general channel-traffic work.
+  // Keep the original wire payload and each observer's forwarded transport codes.
+  packetInfo.meshcoreScope = decodedGroup
+    ? recognizeMeshcoreScope(meshcoreScopes, parsePacketHex(raw))
+    : { state: 'unavailable', names: [] };
   if (recordReceipt(session, packetInfo)) {
     logger.debug(
       `[session] receipt ${session.code} from ${shortKey(packetInfo.observerKey)} (${messageHash || 'no-hash'})`,
@@ -2994,8 +3228,8 @@ app.use(express.json());
 app.use((request, response, next) => {
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('X-Frame-Options', 'DENY');
-  response.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  response.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  response.setHeader('Permissions-Policy', `camera=(), geolocation=(${BROWSER_LOCATION_ENABLED ? 'self' : ''}), microphone=()`);
   if (request.path.startsWith('/api/') || request.path.startsWith('/share/')) {
     response.setHeader('Cache-Control', 'no-store');
   }
@@ -3004,14 +3238,15 @@ app.use((request, response, next) => {
     [
       "default-src 'self'",
       "base-uri 'self'",
-      "connect-src 'self' ws: wss:",
+      "connect-src 'self' ws: wss: https://tiles.openfreemap.org",
       "form-action 'self'",
       "frame-ancestors 'none'",
       "frame-src https://challenges.cloudflare.com",
-      "img-src 'self' data:",
+      "img-src 'self' data: blob: https://tiles.openfreemap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
       "object-src 'none'",
       "script-src 'self' https://challenges.cloudflare.com",
       "style-src 'self' 'unsafe-inline'",
+      "worker-src 'self'",
     ].join('; '),
   );
   if (request.secure) {
@@ -3022,6 +3257,10 @@ app.use((request, response, next) => {
   }
   next();
 });
+app.get('/privacy', (request, response) => {
+  response.sendFile(path.join(APP_DIR, 'public/privacy.html'));
+});
+
 app.get('/manifest.webmanifest', (request, response) => {
   response.type('application/manifest+json').send(JSON.stringify({
     name: PWA_APP_NAME,
@@ -3057,9 +3296,12 @@ app.use('/tiles', (request, response, next) => {
   userAgent: `MeshHealthCheck/${APP_VERSION} (+${SITE_URL || REPO_URL})`,
 }));
 app.use('/vendor/leaflet', express.static(path.join(APP_DIR, 'node_modules/leaflet/dist'), { index: false }));
+app.use('/vendor/maplibre', express.static(path.join(APP_DIR, 'node_modules/maplibre-gl/dist'), { index: false }));
+app.use('/vendor/maplibre-leaflet', express.static(path.join(APP_DIR, 'node_modules/@maplibre/maplibre-gl-leaflet'), { index: false }));
 app.use(express.static(path.join(APP_DIR, 'public'), { index: false }));
 
 app.get('/api/bootstrap', (request, response) => {
+  ensureWebSocketAuthToken(request, response);
   response.json(serializeBootstrap(request));
 });
 
@@ -3092,6 +3334,7 @@ app.post(
 
     const authToken = issueTurnstileAuthToken();
     setTurnstileCookie(request, response, authToken);
+    ensureWebSocketAuthToken(request, response, true);
     response.json({ success: true });
   },
 );
@@ -3100,17 +3343,38 @@ app.post(
   '/api/sessions',
   rateLimit('session-create', SESSION_RATE_MAX, SESSION_RATE_WINDOW_MS),
   (request, response) => {
-    if (!hasTurnstileAccess(request)) {
+    if (!hasApiAccess(request)) {
       response.status(403).json({ error: 'turnstile_required' });
       return;
     }
     const now = Date.now();
-    const requestedAllowlist = explicitObserverAllowlist(request.body?.expectedObserverKeys);
+    const requestedKeys = request.body?.expectedObserverKeys;
+    const codeLength = request.body?.codeLength === undefined ? 6 : request.body.codeLength;
+    if (!Number.isInteger(codeLength) || codeLength < 6 || codeLength > 16
+      || (!ALLOW_LONGER_TEST_CODES && codeLength !== 6)) {
+      response.status(400).json({ error: 'invalid_code_length' });
+      return;
+    }
+    if (geographicScopeEnabled && Array.isArray(requestedKeys)
+      && requestedKeys.some((key) => !observerKeyInGeographicScope(normalizeKey(key)))) {
+      response.status(400).json({ error: 'observer_outside_geographic_scope' });
+      return;
+    }
+    const requestedAllowlist = explicitObserverAllowlist(requestedKeys);
     const defaultExpected = expectedObserversForSession();
     const expected = requestedAllowlist.enabled ? requestedAllowlist : defaultExpected;
+    if ((geographicScopeEnabled || geographicDefaultsEnabled) && expected.keys.length === 0) {
+      response.status(400).json({ error: 'no_observers_in_geographic_scope' });
+      return;
+    }
+    const code = createCode(codeLength);
+    if (!code) {
+      response.status(503).json({ error: 'code_generation_exhausted' });
+      return;
+    }
     const session = {
       id: randomUUID(),
-      code: createCode(),
+      code,
       createdAt: now,
       expiresAt: now + SESSION_TTL_MS,
       status: 'waiting',
@@ -3123,7 +3387,7 @@ app.post(
       sender: '',
       channelHash: '',
       channelName: '',
-      allowlistEnabled: requestedAllowlist.enabled,
+      allowlistEnabled: requestedAllowlist.enabled || geographicScopeEnabled,
       expectedObserverKeys: expected.keys.length > 0 ? expected.keys : [],
       expectedObserverSource: expected.source || '',
       receipts: new Map(),
@@ -3163,6 +3427,7 @@ app.get('/api/sessions/:sessionId', (request, response) => {
 });
 
 function sendApp(request, response) {
+  ensureWebSocketAuthToken(request, response);
   response.type('html').send(renderHtmlTemplate(appHtmlTemplate, request));
 }
 
@@ -3182,7 +3447,7 @@ function sendShare(request, response) {
 }
 
 app.get('/', (request, response) => {
-  if (TURNSTILE_ENABLED && !hasTurnstileAccess(request)) {
+  if (TURNSTILE_ENABLED && !hasPreviewAccess(request)) {
     sendLanding(request, response);
     return;
   }
@@ -3190,7 +3455,7 @@ app.get('/', (request, response) => {
 });
 
 app.get('/app', (request, response) => {
-  if (TURNSTILE_ENABLED && !hasTurnstileAccess(request)) {
+  if (TURNSTILE_ENABLED && !hasPreviewAccess(request)) {
     response.redirect('/');
     return;
   }
@@ -3214,7 +3479,7 @@ app.get(/.*/, (request, response) => {
     }
     return;
   }
-  if (TURNSTILE_ENABLED && !hasTurnstileAccess(request)) {
+  if (TURNSTILE_ENABLED && !hasPreviewAccess(request)) {
     response.redirect('/');
     return;
   }
@@ -3222,253 +3487,38 @@ app.get(/.*/, (request, response) => {
 });
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({
-  noServer: true,
-  maxPayload: MAX_WS_MESSAGE_BYTES,
+const websocketHub = createWebSocketHub({
+  server,
+  path: WEBSOCKET_PATH,
+  allowedOrigins: WEBSOCKET_ALLOWED_ORIGINS,
+  trustProxy: TRUST_PROXY,
+  hasAccess: hasWebSocketAccess,
+  clientAddress,
+  admit: address => consumeRateLimitBucket(`ws-connect:${address}`, WS_CONNECTION_RATE_MAX, WS_CONNECTION_RATE_WINDOW_MS).allowed,
+  snapshot: snapshotPayload,
+  limits: {
+    global: WEBSOCKET_GLOBAL_CAP,
+    perAddress: WEBSOCKET_PER_IP_CAP,
+    payloadBytes: WEBSOCKET_MAX_PAYLOAD_BYTES,
+    bufferedBytes: WEBSOCKET_MAX_BUFFERED_AMOUNT_BYTES,
+    heartbeatMs: WEBSOCKET_HEARTBEAT_INTERVAL_MS,
+    idleMs: WEBSOCKET_IDLE_TIMEOUT_MS,
+  },
 });
-const webSocketConnectionsByIp = new Map();
-const expressRequestIpGetter = Object.getOwnPropertyDescriptor(express.request, 'ip')?.get;
-
 let mqttClient = null;
 let mqttConnected = false;
 let lastSnapshotSentAt = 0;
 let pruneInterval = null;
-let wsHeartbeatTimer = null;
-let webSocketConnectionSlots = 0;
-
-function webSocketClientAddress(request) {
-  if (expressRequestIpGetter) {
-    const hadOwnApp = Object.prototype.hasOwnProperty.call(request, 'app');
-    const previousApp = request.app;
-    try {
-      request.app = app;
-      const trustedAddress = expressRequestIpGetter.call(request);
-      if (trustedAddress) {
-        return String(trustedAddress);
-      }
-    } catch (error) {
-      logger.debug(`[websocket] client address resolution failed: ${error.message || error}`);
-    } finally {
-      if (hadOwnApp) {
-        request.app = previousApp;
-      } else {
-        delete request.app;
-      }
-    }
-  }
-  return String(request.socket?.remoteAddress || 'unknown');
-}
-
-function webSocketOriginAllowed(request) {
-  if (!WS_ORIGIN_CHECK_ENABLED) {
-    return true;
-  }
-
-  const rawOrigin = String(request.headers?.origin || '').trim();
-  if (!rawOrigin) {
-    return WS_ALLOW_MISSING_ORIGIN;
-  }
-
-  const origin = normalizeWebSocketOrigin(rawOrigin);
-  if (!origin) {
-    return false;
-  }
-  if (WS_ALLOWED_ORIGINS.includes('*') || WS_ALLOWED_ORIGINS.includes(origin)) {
-    return true;
-  }
-
-  const siteOrigin = normalizeWebSocketOrigin(SITE_URL);
-  if (siteOrigin && origin === siteOrigin) {
-    return true;
-  }
-
-  const requestHost = String(request.headers?.host || '').trim().toLowerCase();
-  try {
-    return Boolean(requestHost) && new URL(origin).host.toLowerCase() === requestHost;
-  } catch {
-    return false;
-  }
-}
-
-function reserveWebSocketConnection(clientIp) {
-  if (webSocketConnectionSlots >= MAX_WS_CONNECTIONS) {
-    return { allowed: false, reason: 'global connection cap' };
-  }
-  const ipConnections = webSocketConnectionsByIp.get(clientIp) || 0;
-  if (ipConnections >= MAX_WS_CONNECTIONS_PER_IP) {
-    return { allowed: false, reason: 'per-IP connection cap' };
-  }
-  webSocketConnectionSlots += 1;
-  webSocketConnectionsByIp.set(clientIp, ipConnections + 1);
-  return { allowed: true, reason: '' };
-}
-
-function releaseWebSocketConnection(clientIp) {
-  webSocketConnectionSlots = Math.max(0, webSocketConnectionSlots - 1);
-  const nextCount = Math.max(0, (webSocketConnectionsByIp.get(clientIp) || 0) - 1);
-  if (nextCount === 0) {
-    webSocketConnectionsByIp.delete(clientIp);
-  } else {
-    webSocketConnectionsByIp.set(clientIp, nextCount);
-  }
-}
-
-function rejectWebSocketUpgrade(socket, statusCode, statusText, retryAfter = 0) {
-  const retryHeader = retryAfter > 0 ? `Retry-After: ${retryAfter}\r\n` : '';
-  try {
-    socket.write(
-      `HTTP/1.1 ${statusCode} ${statusText}\r\n`
-      + 'Connection: close\r\n'
-      + retryHeader
-      + 'Content-Length: 0\r\n\r\n',
-    );
-  } catch (error) {
-    logger.debug(`[websocket] failed to send rejection response: ${error.message || error}`);
-  } finally {
-    socket.destroy();
-  }
-}
-
-function sendWebSocketPayload(payload) {
-  for (const client of wss.clients) {
-    if (client.readyState !== 1) {
-      continue;
-    }
-    if (client.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
-      client.terminate();
-      continue;
-    }
-    try {
-      client.send(payload);
-    } catch (error) {
-      logger.debug(`[websocket] send failed: ${error.message || error}`);
-      client.terminate();
-    }
-  }
-}
 
 function broadcastSnapshot(force = false) {
   const now = Date.now();
-  if (!force && now - lastSnapshotSentAt < 1000) {
-    return;
-  }
+  if (!force && now - lastSnapshotSentAt < 1000) return;
   lastSnapshotSentAt = now;
-  const payload = JSON.stringify({
-    type: 'snapshot',
-    data: snapshotPayload(),
-  });
-  sendWebSocketPayload(payload);
+  websocketHub.broadcast({ type: 'snapshot', data: snapshotPayload() });
 }
 
 function broadcastSessionUpdate(sessionId) {
-  const payload = JSON.stringify({
-    type: 'session-update',
-    data: { sessionId: String(sessionId || '') },
-  });
-  sendWebSocketPayload(payload);
-}
-
-wss.on('connection', (socket, request) => {
-  const clientIp = socket.clientIp || webSocketClientAddress(request);
-  socket.isAlive = true;
-  socket.on('pong', () => {
-    socket.isAlive = true;
-  });
-  socket.on('error', (error) => {
-    logger.warn(`[websocket] closing ${clientIp}: ${error.message || error}`);
-  });
-  socket.on('message', () => {
-    const result = consumeRateLimitBucket(
-      `ws-message:${clientIp}`,
-      WS_MESSAGE_RATE_MAX,
-      WS_MESSAGE_RATE_WINDOW_MS,
-    );
-    if (!result.allowed) {
-      logger.warn(`[websocket] message rate exceeded for ${clientIp}; closing excess client`);
-      socket.close(1008, 'Message rate limit exceeded');
-      return;
-    }
-    // The application WebSocket is broadcast-only. Client frames are never
-    // parsed or dispatched, so unauthenticated connections cannot mutate app
-    // state while legacy clients remain handshake-compatible.
-  });
-  try {
-    socket.send(JSON.stringify({
-      type: 'snapshot',
-      data: snapshotPayload(),
-    }));
-  } catch (error) {
-    logger.debug(`[websocket] initial send failed: ${error.message || error}`);
-    socket.terminate();
-  }
-});
-
-server.on('upgrade', (request, socket, head) => {
-  const clientIp = webSocketClientAddress(request);
-  const rateResult = consumeRateLimitBucket(
-    `ws-connect:${clientIp}`,
-    WS_CONNECTION_RATE_MAX,
-    WS_CONNECTION_RATE_WINDOW_MS,
-  );
-  if (!rateResult.allowed) {
-    logger.warn(`[websocket] connection rate exceeded for ${clientIp}; rejecting excess client`);
-    rejectWebSocketUpgrade(socket, 429, 'Too Many Requests', rateResult.retryAfter);
-    return;
-  }
-  if (!webSocketOriginAllowed(request)) {
-    logger.warn(`[websocket] rejected disallowed origin from ${clientIp}`);
-    rejectWebSocketUpgrade(socket, 403, 'Forbidden');
-    return;
-  }
-
-  const reservation = reserveWebSocketConnection(clientIp);
-  if (!reservation.allowed) {
-    logger.warn(`[websocket] ${reservation.reason} reached; rejecting excess client ${clientIp}`);
-    rejectWebSocketUpgrade(socket, 503, 'Service Unavailable');
-    return;
-  }
-
-  let released = false;
-  const releaseReservation = () => {
-    if (released) {
-      return;
-    }
-    released = true;
-    releaseWebSocketConnection(clientIp);
-  };
-  socket.once('close', releaseReservation);
-
-  try {
-    wss.handleUpgrade(request, socket, head, (ws) => {
-      ws.clientIp = clientIp;
-      wss.emit('connection', ws, request);
-    });
-  } catch (error) {
-    releaseReservation();
-    logger.warn(`[websocket] upgrade failed for ${clientIp}: ${error.message || error}`);
-    socket.destroy();
-  }
-});
-
-function startWebSocketHeartbeat() {
-  if (wsHeartbeatTimer) {
-    return;
-  }
-  wsHeartbeatTimer = setInterval(() => {
-    for (const client of wss.clients) {
-      if (client.isAlive === false) {
-        client.terminate();
-        continue;
-      }
-      client.isAlive = false;
-      try {
-        client.ping();
-      } catch {
-        client.terminate();
-      }
-    }
-  }, WS_HEARTBEAT_INTERVAL_MS);
-  wsHeartbeatTimer.unref?.();
+  websocketHub.broadcast({ type: 'session-update', data: { sessionId: String(sessionId || '') } });
 }
 
 function startMqtt() {
@@ -3537,7 +3587,6 @@ function startRuntime() {
       broadcastSnapshot(false);
     }
   }, 10000);
-  startWebSocketHeartbeat();
   startMqtt();
 
   server.listen(PORT, () => {
@@ -3566,13 +3615,7 @@ async function shutdownRuntime(signal) {
     clearInterval(pruneInterval);
     pruneInterval = null;
   }
-  if (wsHeartbeatTimer) {
-    clearInterval(wsHeartbeatTimer);
-    wsHeartbeatTimer = null;
-  }
-  for (const client of wss.clients) {
-    client.terminate();
-  }
+  websocketHub.disconnectAll();
   if (mqttClient) {
     const client = mqttClient;
     mqttClient = null;
@@ -3595,10 +3638,12 @@ async function shutdownRuntime(signal) {
 
 export function resetTestState() {
   flushScheduledWrites();
+  websocketHub.disconnectAll();
   sessions.clear();
   messageToSession.clear();
   rateLimitBuckets.clear();
   turnstileAuthTokens.clear();
+  webSocketAuthTokens.clear();
   observerState.clear();
   observerActivityHistory.clear();
   for (const [key, entry] of baselineObserverActivityHistory.entries()) {
