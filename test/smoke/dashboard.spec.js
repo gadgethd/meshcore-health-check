@@ -91,7 +91,7 @@ async function openNearbyFixture(page, { mode = 'success', rows, bootstrapOverri
     version: 8, sources: {}, layers: [{ id: 'background', type: 'background', paint: { 'background-color': '#101820' } }],
   } }));
   await page.route('**/tiles/osm/**', route => route.fulfill(TILE_RESPONSE));
-  const bootstrap = mapBootstrap(observers, '');
+  const bootstrap = mapBootstrap(observers);
   await page.route('**/api/bootstrap', (route) => route.fulfill({ json: {
     ...bootstrap, ...bootstrapOverrides,
     observerStats: { ...bootstrap.observerStats, ...bootstrapOverrides.observerStats },
@@ -574,7 +574,7 @@ for (const unit of ['mi', 'km']) {
   test(`nearby uses configured ${unit} for radius and distances`, async ({ page }) => {
     await openNearbyFixture(page);
     await page.route('**/api/bootstrap', (route) => {
-      const data = mapBootstrap([{ ...mapObserver(MAP_TEST_KEYS.target, 'Offset', 42.5, -71, null), lastPacketAt: Date.now() }], '');
+      const data = mapBootstrap([{ ...mapObserver(MAP_TEST_KEYS.target, 'Offset', 42.5, -71, null), lastPacketAt: Date.now() }]);
       data.observerStats.distanceUnit = unit;
       return route.fulfill({ json: data });
     });
@@ -689,7 +689,7 @@ function mapObserver(key, label, lat, lon, region) {
   };
 }
 
-function mapBootstrap(observerDirectory, cartoBasemapKey = 'test-carto-key') {
+function mapBootstrap(observerDirectory) {
   return {
     site: {
       title: 'MeshCore Observer Coverage',
@@ -701,10 +701,7 @@ function mapBootstrap(observerDirectory, cartoBasemapKey = 'test-carto-key') {
       changesUrl: 'https://github.com/yellowcooln/meshcore-health-check/blob/main/CHANGES.md',
     },
     mqtt: { connected: false, broker: 'mqtt.example.test', topics: ['meshcore/BOS/#'] },
-    map: {
-      cartoBasemapKey,
-      darkBasemapAvailable: Boolean(cartoBasemapKey),
-    },
+    map: { darkBasemapAvailable: true },
     testChannel: { name: 'health-check', hash: '99' },
     turnstile: { enabled: false, verified: true },
     defaultObserverSource: 'configured',
@@ -756,12 +753,7 @@ function mapSession(expectedObservers) {
   };
 }
 
-async function openMockMapSession(
-  page,
-  observerDirectory,
-  expectedObservers,
-  cartoBasemapKey = 'test-carto-key',
-) {
+async function openMockMapSession(page, observerDirectory, expectedObservers) {
   await page.addInitScript(() => {
     window.WebSocket = class {
       addEventListener() {}
@@ -770,7 +762,7 @@ async function openMockMapSession(
   });
   await page.route('**/api/bootstrap', (route) => route.fulfill({
     contentType: 'application/json',
-    body: JSON.stringify(mapBootstrap(observerDirectory, cartoBasemapKey)),
+    body: JSON.stringify(mapBootstrap(observerDirectory)),
   }));
   await mockSessionReads(page, mapSession(expectedObservers));
   await page.goto('/share/map-session');
@@ -1030,7 +1022,7 @@ test('keyless dark map renders with real MapLibre and releases canvases on theme
     ],
   } }));
   await captureMap(page);
-  await openMockMapSession(page, [target], [target], '');
+  await openMockMapSession(page, [target], [target]);
   await expect(page.locator('#observer-map canvas.maplibregl-canvas')).toHaveCount(1);
   await expect.poll(() => page.evaluate(() => {
     let loaded = false;
@@ -1110,7 +1102,7 @@ for (const failure of ['unsupported WebGL', 'bridge factory', 'renderer construc
       return route.fulfill(TILE_RESPONSE);
     });
     await captureMap(page);
-    await openMockMapSession(page, [target], [target], '');
+    await openMockMapSession(page, [target], [target]);
     if (failure === 'renderer construction' || failure === 'bridge factory') {
       await expect.poll(() => page.evaluate(() => window.__failureInjected)).toBe(true);
     }

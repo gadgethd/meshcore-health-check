@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 
 process.env.MESH_HEALTH_DISABLE_RUNTIME = 'true';
 process.env.TURNSTILE_ENABLED = 'false';
-process.env.CARTO_BASEMAP_KEY = '';
 const { server } = await import('../server.js');
 let baseUrl;
 before(async () => {
@@ -12,9 +11,8 @@ before(async () => {
 });
 after(() => new Promise((resolve) => server.close(resolve)));
 
-test('keyless sites advertise a dark basemap', async () => {
+test('bootstrap advertises a dark basemap', async () => {
   const bootstrap = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
-  assert.equal(bootstrap.map.cartoBasemapKey, '');
   assert.equal(bootstrap.map.darkBasemapAvailable, true);
 });
 
@@ -35,6 +33,7 @@ test('dashboard and shared results serve pinned local module renderer assets', a
   const csp = response.headers.get('content-security-policy');
   assert.match(csp, /connect-src[^;]*https:\/\/tiles\.openfreemap\.org/);
   assert.match(csp, /worker-src 'self'/);
+  assert.doesNotMatch(csp, /cartocdn\.com|tile\.openstreetmap\.org/);
   assert.doesNotMatch(csp, /unsafe-eval|worker-src[^;]*blob:/);
   const html = await response.text();
   assert.doesNotMatch(html, /maplibre-gl-csp|leaflet-maplibre-gl.js/);

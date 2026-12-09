@@ -387,7 +387,6 @@ const APP_DESCRIPTION = envValue(
 );
 const SITE_URL = normalizeSiteUrl(envValue('SITE_URL', ''));
 const CORESCOPE_URL = normalizeSiteUrl(envValue('CORESCOPE_URL', ''));
-const CARTO_BASEMAP_KEY = envValue('CARTO_BASEMAP_KEY', '');
 const DISTANCE_UNIT = normalizeDistanceUnit(envValue('DISTANCE_UNIT', 'mi'));
 const CODE_PREFIX = normalizeCodePrefix(envValue('CODE_PREFIX', 'MHC'));
 const BROWSER_LOCATION_ENABLED = envBool('BROWSER_LOCATION_ENABLED', true);
@@ -2567,7 +2566,6 @@ function snapshotPayload() {
       topics: MQTT_TOPICS,
     },
     map: {
-      cartoBasemapKey: CARTO_BASEMAP_KEY,
       darkBasemapAvailable: true,
     },
     turnstile: {
@@ -3242,7 +3240,7 @@ app.use((request, response, next) => {
       "form-action 'self'",
       "frame-ancestors 'none'",
       "frame-src https://challenges.cloudflare.com",
-      "img-src 'self' data: blob: https://tiles.openfreemap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
+      "img-src 'self' data: blob: https://tiles.openfreemap.org",
       "object-src 'none'",
       "script-src 'self' https://challenges.cloudflare.com",
       "style-src 'self' 'unsafe-inline'",

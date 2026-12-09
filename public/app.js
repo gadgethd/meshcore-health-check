@@ -1582,7 +1582,7 @@ function openStreetMapLayer() {
   return window.L.tileLayer('/tiles/osm/{z}/{x}/{y}.png', {
     maxZoom: 19,
     className: state.uiTheme === 'dark' ? 'observer-basemap-dark' : 'observer-basemap-light',
-    attribution: '&copy; OpenStreetMap contributors',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
   });
 }
 
@@ -1590,8 +1590,7 @@ function currentTileLayer() {
   if (!window.L) {
     return null;
   }
-  const cartoBasemapKey = String(state.snapshot?.map?.cartoBasemapKey || '').trim();
-  if (state.uiTheme !== 'light' && !cartoBasemapKey && window.L.maplibreGL && window.maplibregl
+  if (state.uiTheme !== 'light' && window.L.maplibreGL && window.maplibregl
     && (typeof window.maplibregl.supported !== 'function' || window.maplibregl.supported())) {
     return window.L.maplibreGL({
       style: 'https://tiles.openfreemap.org/styles/dark',
@@ -1602,18 +1601,7 @@ function currentTileLayer() {
       },
     });
   }
-  if (state.uiTheme === 'light' || !cartoBasemapKey) {
-    return openStreetMapLayer();
-  }
-  const tileUrl = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-    + `?key=${encodeURIComponent(cartoBasemapKey)}`;
-  return window.L.tileLayer(tileUrl, {
-    maxZoom: 19,
-    subdomains: 'abcd',
-    // CARTO website-authorized keys need the origin, never the page path or query.
-    referrerPolicy: 'strict-origin',
-    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-  });
+  return openStreetMapLayer();
 }
 
 function installBasemap(mapInstance) {
