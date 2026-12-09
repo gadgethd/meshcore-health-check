@@ -35,7 +35,7 @@ test('service worker retires the old asset cache during activation', async () =>
   const deleted = [];
   const handlers = workerContext({
     caches: {
-      keys: async () => ['mesh-health-check-pwa-v3', 'mesh-health-check-pwa-v4', 'mesh-health-check-pwa-v1.4.3-guided-1', 'mesh-health-check-pwa-v1.4.3-guided-2'],
+      keys: async () => ['mesh-health-check-pwa-v3', 'mesh-health-check-pwa-v4', 'mesh-health-check-pwa-v1.4.3-guided-1', 'mesh-health-check-pwa-v1.4.3-guided-3'],
       delete: async (name) => deleted.push(name),
     },
   });

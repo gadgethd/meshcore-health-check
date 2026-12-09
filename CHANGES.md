@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Mount the guided dashboard and shared results on the UKMesh origin under an optional path.
 - Apply the shared UKMesh theme to setup, live checks and saved results.
 - Generate a test code on an explicit action and resume saved checks on reopen.
 - Retain the previous service worker assets for the DEV rollback.
@@ -14,9 +15,24 @@
 - Put the code and radio instructions first on the app and retained share pages,
   with observer selection and receipts below and diagnostics available as details.
 - Retain local OSM fallback tiles, upstream geographic/nearby selection, configurable
-  codes, per-receipt radio scopes and local MapLibre 6.16 assets.
+  codes, per-receipt radio scopes and local MapLibre assets.
 - Refresh installed PWA assets, including exact versioned shell scripts and styles.
 - Carry upstream GPL-3.0-only licensing and historical MIT notices.
+
+- updated MapLibre GL JS to 6.20.0 for map rendering, attribution sanitization
+  and interaction fixes; advanced the PWA cache and exact versioned worker URL
+  together so installed apps retain offline worker loading after upgrading
+- updated MQTT to 5.17.0 for secure-transport and malformed-packet handling
+  fixes, ws to 8.23.1 for WebSocket parsing/error fixes, and compatible
+  transitive dependencies; retained Node 24 and existing parent version ranges
+- applied Debian security-package updates during fresh Docker builds and removed
+  build-only npm/Yarn tooling from the runtime image; published builds pull the
+  base and bypass stale build layers; retained the Node 24
+  application startup and existing configuration/data paths
+- documented a registry, lockfile and container freshness sweep before release;
+  weekly Dependabot proposals are not a complete pre-release update inventory
+- no new environment settings or data migration; preserve existing `.env`,
+  Compose overrides and persistent data when upgrading
 
 ## v1.4.2
 
