@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify MeshCore firmware hashes on group messages alongside legacy decoder hashes.
+
 - Use active observers for network-wide embedded checks and include new arrivals in the results.
 
 - Keep retained MQTT profiles without counting broker replays as new observer activity or radio check receipts.

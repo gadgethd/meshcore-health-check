@@ -1,5 +1,6 @@
 import test, { after, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -476,6 +477,38 @@ test('receipt matching rejects a wrapper hash that differs from the decoded pack
   assert.equal(session.status, 'waiting');
   assert.equal(session.observedCount, 0);
   assert.equal(session.receipts.length, 0);
+});
+
+test('firmware hashes verify across routes and share receipts with decoder clients', async () => {
+  const response = await fetch(`${baseUrl}/api/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(response.status, 201);
+  const created = await response.json();
+  const options = {
+    secretHex: process.env.TEST_CHANNEL_SECRET,
+    sender: packetFixture.sender,
+    message: `mixed observers ${created.code}`,
+    timestamp: packetFixture.timestamp,
+  };
+  const direct = buildGroupTextEnvelope(options);
+  const forwarded = buildGroupTextEnvelope({ ...options, path: ['ABCDEF', '012345'] });
+  const hash = createHash('sha256').update('05' + direct.raw.slice(4), 'hex').digest('hex').slice(0, 16);
+  const ingest = (index, data) => ingestMqttMessage(
+    `meshcore/BOS/${packetFixture.observerKeys[index]}/packets`,
+    Buffer.from(JSON.stringify(data)),
+  );
+  const result = async () => (await fetch(`${baseUrl}/api/sessions/${created.id}`)).json();
+  ingest(0, { ...direct, hash: '0000000000000000' });
+  assert.equal((await result()).observedCount, 0);
+  ingest(0, { ...forwarded, hash });
+  ingest(0, { ...direct, hash });
+  ingest(1, direct);
+  const session = await result();
+  assert.equal(session.messageHash, direct.hash);
+  assert.equal(session.observedCount, 2);
 });
 
 test('fixture packet ingest matches sessions for 3-byte path hashes', async () => {
