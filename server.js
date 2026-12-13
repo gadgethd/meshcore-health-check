@@ -2083,7 +2083,10 @@ function defaultObserverTarget(now = Date.now()) {
       source: 'configured',
     };
   }
-  const topKeys = topObserverKeys(now);
+  // On an embedded network dashboard the last check's listeners are
+  // not a representative target for the next radio, possibly miles away.
+  const networkWide = EMBEDDED_BASE_PATH && !geographicDefaultsEnabled && !geographicScopeEnabled;
+  const topKeys = networkWide ? [] : topObserverKeys(now);
   if (topKeys.length > 0) {
     return {
       keys: topKeys,

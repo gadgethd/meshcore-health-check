@@ -778,3 +778,7 @@ Set `EMBEDDED_BASE_PATH=/tools/health-check` when the website embeds the Health
 Check dashboard. Forward that path and its subpaths unchanged to Health Check,
 including the WebSocket upgrade at `/tools/health-check/ws`. Forward the public
 host and protocol so origin checks work. Keep the service port private.
+
+On an embedded installation without fixed observers or geographic defaults
+or limits, the default check targets all active observers. A new observer
+can report during the check. Explicit selections still filter receipts.

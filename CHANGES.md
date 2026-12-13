@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use active observers for network-wide embedded checks and include new arrivals in the results.
+
 - Keep retained MQTT profiles without counting broker replays as new observer activity or radio check receipts.
 
 - Mount the guided dashboard and shared results on the UKMesh origin under an optional path.

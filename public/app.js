@@ -924,7 +924,11 @@ async function createSession() {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        expectedObserverKeys: effectiveObserverKeysForCreate(),
+        // Let the server snapshot the active set without turning it into
+        // a hard filter. A new observer may first appear during this check.
+        expectedObserverKeys: embedded && state.snapshot.defaultObserverSource === 'active-window'
+          && !state.regionSelectionApplied && !state.selectedRegion && !state.selectedRegionGroup
+          && usingDefaultObserverSet() ? [] : effectiveObserverKeysForCreate(),
         ...(state.snapshot?.codeOptions?.maxLength === 16 ? { codeLength: Number(ui.codeLength.value) } : {}),
       }),
     });
