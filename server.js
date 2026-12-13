@@ -1987,6 +1987,15 @@ function extractDeviceName(obj, topic = '') {
   return '';
 }
 
+// Group text firmware hashes exclude transport and path bytes. Keep using
+// the decoder hash internally so mixed observer clients share one session.
+function groupContentHash(packet) {
+  return createHash('sha256')
+    .update(Buffer.from([packet.payloadType]))
+    .update(Buffer.from(packet.payload.raw, 'hex'))
+    .digest('hex').slice(0, 16).toUpperCase();
+}
+
 function decodeMeshPacket(rawHex) {
   const normalized = normalizeHex(rawHex);
   if (!normalized) {
@@ -3144,7 +3153,7 @@ function handlePacketMessage(topic, observerKey, payloadBuffer) {
   const envelopeHash = normalizeMessageHash(
     envelope?.hash || envelope?.message_hash || envelope?.messageHash || '',
   );
-  if (!messageHash || (envelopeHash && envelopeHash !== messageHash)) {
+  if (!messageHash || (envelopeHash && envelopeHash !== messageHash && envelopeHash !== groupContentHash(packet))) {
     logger.debug(
       `[mqtt] packet hash mismatch on ${shortKey(normalizedObserverKey)} (${envelopeHash || 'missing wrapper hash'} != ${messageHash || 'missing decoded hash'})`,
     );
