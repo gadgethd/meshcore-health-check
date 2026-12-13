@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep retained MQTT profiles without counting broker replays as new observer activity or radio check receipts.
+
 - Mount the guided dashboard and shared results on the UKMesh origin under an optional path.
 - Apply the shared UKMesh theme to setup, live checks and saved results.
 - Generate a test code on an explicit action and resume saved checks on reopen.

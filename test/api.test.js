@@ -1090,3 +1090,36 @@ test('session allow list limits scoring and receipts to selected observers', asy
   assert.equal(session.receipts.length, 1);
   assert.equal(session.receipts[0].observerKey, selectedObserverKey);
 });
+
+test('retained profiles do not activate observers and retained packets cannot score a check', async () => {
+  const key = 'B7'.repeat(32);
+  const topic = `meshcore/BOS/${key}`;
+  const snapshot = async () => (await fetch(`${baseUrl}/api/bootstrap`)).json();
+  const status = Buffer.from(JSON.stringify({ name: 'Stored observer', lat: 54, lon: -1 }));
+  ingestMqttMessage(`${topic}/status`, status, { retain: true });
+  ingestMqttMessage(`${topic}/internal`, status, { retain: true });
+  const before = await snapshot();
+  assert.ok(!before.activeObservers.some(entry => entry.key === key));
+  assert.ok(!before.defaultObserverKeys.includes(key));
+
+  const session = await (await fetch(`${baseUrl}/api/sessions`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  })).json();
+  const message = Buffer.from(JSON.stringify(buildGroupTextEnvelope({
+    secretHex: process.env.TEST_CHANNEL_SECRET,
+    sender: packetFixture.sender,
+    message: session.code,
+    timestamp: packetFixture.timestamp,
+  })));
+  const result = async () => (await fetch(`${baseUrl}/api/sessions/${session.id}`)).json();
+  ingestMqttMessage(`${topic}/packets`, message, { retain: true });
+  assert.equal((await result()).receipts.length, 0);
+  assert.ok(!(await snapshot()).activeObservers.some(entry => entry.key === key));
+
+  ingestMqttMessage(`${topic}/packets`, message, { retain: false });
+  const observer = (await snapshot()).activeObservers.find(entry => entry.key === key);
+  assert.equal(observer?.name, 'Stored observer');
+  assert.equal(observer?.lat, 54);
+  assert.equal(observer?.packetCount, 1);
+  assert.equal((await result()).receipts.length, 1);
+});
