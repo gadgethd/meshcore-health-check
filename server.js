@@ -2746,7 +2746,7 @@ function updateObserverLocation(observerKey, location) {
   return changed;
 }
 
-function handleObserverMetadata(topic, observerKey, payloadBuffer) {
+function handleObserverMetadata(topic, observerKey, payloadBuffer, retained) {
   const normalizedObserverKey = normalizeObserverKey(observerKey);
   if (!normalizedObserverKey || !isMqttPayloadWithinLimit(payloadBuffer)) {
     return false;
@@ -2775,7 +2775,11 @@ function handleObserverMetadata(topic, observerKey, payloadBuffer) {
     return false;
   }
 
-  const observer = touchObserver(normalizedObserverKey);
+  // Retained profiles describe a radio, but their replay on subscribe
+  // says nothing about when it last reported.
+  const observer = retained
+    ? ensureObserverRecord(normalizedObserverKey)
+    : touchObserver(normalizedObserverKey);
   if (!observer) {
     return false;
   }
@@ -3674,7 +3678,7 @@ export function resetTestState() {
 
 export { flushScheduledWrites };
 
-export function ingestMqttMessage(topic, payload) {
+export function ingestMqttMessage(topic, payload, packet) {
   const parts = String(topic || '').split('/');
   const streamType = parts[parts.length - 1] || '';
   const observerKey = normalizeObserverKey(parts[parts.length - 2] || '');
@@ -3682,11 +3686,12 @@ export function ingestMqttMessage(topic, payload) {
     return;
   }
   if (streamType === 'packets') {
+    if (packet?.retain) return;
     handlePacketMessage(topic, observerKey, payload);
     return;
   }
   if (streamType === 'status' || streamType === 'internal') {
-    if (handleObserverMetadata(topic, observerKey, payload)) {
+    if (handleObserverMetadata(topic, observerKey, payload, packet?.retain)) {
       broadcastSnapshot();
     }
   }
