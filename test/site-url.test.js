@@ -23,6 +23,7 @@ process.env.OBSERVER_ACTIVITY_FILE = observerActivityFile;
 process.env.RESULTS_FILE = resultsFile;
 process.env.SITE_URL = 'https://mesh.example.org/check/';
 process.env.EMBEDDED_BASE_PATH = '/tools/health-check';
+process.env.TEST_CHANNEL_SECRET = '0123456789abcdef0123456789abcdef';
 
 const serverModule = await import(
   `${pathToFileURL(path.join(REPO_DIR, 'server.js')).href}?site-url-test=${Date.now()}`
@@ -119,4 +120,34 @@ test('the mounted dashboard retains its assets, frame policy and share links', a
   const share = await fetch(session.shareUrl);
   assert.equal(share.status, 200);
   assert.match(await share.text(), /href="\/tools\/health-check\/app"/);
+});
+
+test('one earlier check does not restrict the next network-wide check', async () => {
+  const { buildGroupTextEnvelope } = await import('./support/build-meshcore-fixture.js');
+  const api = baseUrl + '/tools/health-check/api';
+  const send = (id, code) => {
+    const packet = buildGroupTextEnvelope({
+      secretHex: process.env.TEST_CHANNEL_SECRET, sender: 'Test', message: code,
+      timestamp: Math.floor(Date.now() / 1000),
+    });
+    serverModule.ingestMqttMessage('meshcore/TEST/' + id + '/packets', Buffer.from(JSON.stringify(packet)));
+  };
+  const a = 'A'.repeat(64), b = 'B'.repeat(64), c = 'C'.repeat(64);
+  send(a, 'Previous check');
+  serverModule.ingestMqttMessage('meshcore/TEST/' + b + '/status', Buffer.from('{"name":"Second station"}'));
+  const snapshot = await (await fetch(api + '/bootstrap')).json();
+  assert.deepEqual(snapshot.topObserverKeys, [a]);
+  assert.deepEqual(snapshot.defaultObserverKeys, [a, b]);
+  const create = async keys => (await fetch(api + '/sessions', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({expectedObserverKeys: keys}),
+  })).json();
+  const session = await create([]);
+  assert.equal(session.allowlistEnabled, false);
+  send(c, session.code);
+  const result = await (await fetch(api + '/sessions/' + session.id)).json();
+  assert.equal(result.receipts[0].observerKey, c);
+  const selected = await create([a]);
+  assert.equal(selected.allowlistEnabled, true);
+  assert.equal(selected.expectedObservers.length, 1);
 });
